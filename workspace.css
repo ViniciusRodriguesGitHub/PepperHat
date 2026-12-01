@@ -89,3 +89,16 @@ button,select,a,input,textarea { touch-action:manipulation; }
   *,*::before,*::after { animation:none!important; transition:none!important; scroll-behavior:auto!important; }
   .task-card:hover,.workspace button:active { transform:none; }
 }
+
+/* Functional signals stay independent from hover and pulse. */
+.workspace .task-card[data-inactive="true"] { border-color:#be5147!important; }
+.workspace .task-card[data-duration] { border-left:4px solid var(--card-duration-color)!important; }
+.task-card .card-inactivity { color:#96382e; font-weight:600; }
+.card-pulse::after { content:""; position:absolute; inset:-2px; border:2px solid #18778c; border-radius:12px; pointer-events:none; opacity:0; animation:card-recent 3.2s ease-in-out infinite; }
+@keyframes card-recent { 0%,100% { opacity:.08; } 50% { opacity:.42; } }
+.workspace input[data-voice],.workspace textarea[data-voice] { border:2px solid #3b78c8; background:#fbfdff; }
+.workspace [data-voice][data-listening="true"] { border-color:#b74336; box-shadow:0 0 0 3px #b7433626; }
+.voice-hint { margin:0 0 8px; color:#285c9e; font-size:12px; line-height:1.5; }
+.voice-status { color:#96382e; font-size:12px; line-height:1.5; }
+.voice-status:empty { display:none; }
+@media(prefers-reduced-motion:reduce) { .card-pulse::after { animation:none; opacity:0; } }

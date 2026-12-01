@@ -404,6 +404,12 @@
         const notifiedTasksRef = useRef(new Set()); // Armazena IDs de tarefas já notificadas
 
         const [compactCards, setCompactCards] = useState(true);
+        const [cardClock, setCardClock] = useState(Date.now);
+        useEffect(() => {
+            const timer = setInterval(() => setCardClock(Date.now()), 60000);
+            return () => clearInterval(timer);
+        }, []);
+        const [pulseEnabled, setPulseEnabled] = useState(() => { try { return localStorage.getItem('kanban-card-pulse') !== 'off'; } catch { return true; } });
 
         const [searchTerm, setSearchTerm] = useState('');
         const [filterCategory, setFilterCategory] = useState('');
@@ -1451,6 +1457,7 @@
                     </div>
                     <button className="filter-toggle" aria-expanded={showFilters} onClick={()=>setShowFilters(!showFilters)}>Filtros{[filterCategory,filterMember,filterActivity,filterDuration].filter(Boolean).length ? ` (${[filterCategory,filterMember,filterActivity,filterDuration].filter(Boolean).length})` : ''}</button>
                     <button onClick={()=>setCompactCards(!compactCards)} className="text-sm bg-gray-100 px-3 py-1 rounded hover:bg-gray-200">{compactCards ? 'Expandir' : 'Compactar'}</button>
+                    <button type="button" className="text-sm bg-gray-100 px-3 py-1 rounded" aria-pressed={pulseEnabled} onClick={()=>{setPulseEnabled(!pulseEnabled);try{localStorage.setItem('kanban-card-pulse',pulseEnabled?'off':'on');}catch{}}}>{pulseEnabled ? 'Pausar pulso' : 'Ativar pulso'}</button>
                     {currentView === 'kanban' && <button className="organize-columns text-sm bg-gray-100 px-3 py-1 rounded" aria-pressed={editingColumns} onClick={()=>setEditingColumns(!editingColumns)}>{editingColumns ? 'Concluir organização' : 'Organizar colunas'}</button>}
 
                     <div className="flex-grow"></div>
@@ -1604,7 +1611,7 @@
 
                                     <div className="p-2 overflow-y-auto flex-grow space-y-2 custom-scrollbar">
                                         {colCards.map(c => (
-                                            <Card key={c.id} card={c} compact={compactCards}
+                                            <Card key={c.id} card={c} compact={compactCards} pulseEnabled={pulseEnabled} now={cardClock}
                                                 onDragStart={handleDragStart} onFileDrop={handleFileDrop}
                                                 onClick={()=>{setEditingCardId(c.id); setShowAddCard(true);}} />
                                         ))}
@@ -2080,68 +2087,53 @@
           const h = (f,v) => setFormData(p => ({...p, [f]: v}));
 
           // Função para criar handlers de press and hold para um campo
+          const voiceAvailable = !!(window.SpeechRecognition || window.webkitSpeechRecognition);
+          const [voiceStatus, setVoiceStatus] = useState('');
+          const voiceUpdates = useRef({});
+          const activeVoice = useRef(null);
           const createVoiceHandlers = (fieldName, updateFn) => {
-              if (!('webkitSpeechRecognition' in window) && !('SpeechRecognition' in window)) {
-                  return null;
+              voiceUpdates.current[fieldName] = updateFn;
+              if (!voiceAvailable) return null;
+              if (!recognitionRefs.current[fieldName]) {
+                  const recognition = createVoiceRecognitionHandler(
+                      text => voiceUpdates.current[fieldName](text),
+                      () => setVoiceStatus('Não foi possível ditar. Confira a permissão do microfone.')
+                  );
+                  recognition.onend = () => {
+                      setVoiceStatus(status => status.startsWith('Ouvindo.') ? 'Ditado encerrado.' : status);
+                      if (activeVoice.current?.fieldName === fieldName) {
+                          activeVoice.current.element.removeAttribute('data-listening');
+                          activeVoice.current = null;
+                      }
+                  };
+                  recognitionRefs.current[fieldName] = recognition;
               }
-
-              const recognition = createVoiceRecognitionHandler(
-                  (transcript) => {
-                      updateFn(transcript);
-                  },
-                  (error) => {
-                      console.error(error);
-                  }
-              );
-
-              if (!recognition) return null;
-
-              recognitionRefs.current[fieldName] = recognition;
-
-              const handlePressStart = (e) => {
-                  // Não previne comportamento padrão para não interferir com digitação normal
-                  // Inicia timer - após 300ms de pressão contínua, ativa o reconhecimento
-                  pressTimers.current[fieldName] = setTimeout(() => {
-                      try {
-                          recognition.start();
-                          if (e.target) {
-                              e.target.style.borderColor = '#ef4444';
-                              e.target.style.boxShadow = '0 0 0 3px rgba(239, 68, 68, 0.3)';
-                          }
-                      } catch (err) {
-                          console.error('Erro ao iniciar reconhecimento:', err);
-                      }
-                  }, 300);
-              };
-
-              const handlePressEnd = (e) => {
-                  // Cancela timer se soltou antes de 300ms
-                  if (pressTimers.current[fieldName]) {
-                      clearTimeout(pressTimers.current[fieldName]);
-                      delete pressTimers.current[fieldName];
-                  }
-
-                  // Para o reconhecimento se estiver ativo
-                  try {
-                      if (recognitionRefs.current[fieldName]) {
-                          recognitionRefs.current[fieldName].stop();
-                      }
-                  } catch (err) {}
-
-                  // Restaura estilo visual
-                  if (e.target) {
-                      e.target.style.borderColor = '';
-                      e.target.style.boxShadow = '';
+              const stop = () => {
+                  clearTimeout(pressTimers.current[fieldName]);
+                  delete pressTimers.current[fieldName];
+                  if (activeVoice.current?.fieldName === fieldName) {
+                      activeVoice.current.element.removeAttribute('data-listening');
+                      activeVoice.current = null;
+                      try { recognitionRefs.current[fieldName].stop(); } catch {}
                   }
               };
-
               return {
-                  onMouseDown: handlePressStart,
-                  onMouseUp: handlePressEnd,
-                  onMouseLeave: handlePressEnd,
-                  onTouchStart: handlePressStart,
-                  onTouchEnd: handlePressEnd,
-                  onTouchCancel: handlePressEnd
+                  'data-voice': true,
+                  'aria-describedby': 'voice-hint',
+                  onPointerDown: e => {
+                      if (e.button !== 0 || activeVoice.current) return;
+                      const element = e.currentTarget;
+                      clearTimeout(pressTimers.current[fieldName]);
+                      pressTimers.current[fieldName] = setTimeout(() => {
+                          try {
+                              recognitionRefs.current[fieldName].start();
+                              activeVoice.current = {fieldName, element};
+                              element.setAttribute('data-listening', 'true');
+                              setVoiceStatus('Ouvindo. Solte para encerrar o ditado.');
+                          } catch { setVoiceStatus('Não foi possível iniciar o ditado. Tente novamente.'); }
+                      }, 300);
+                  },
+                  onPointerUp: stop, onPointerLeave: stop, onPointerCancel: stop, onBlur: stop
               };
           };
 
@@ -2157,6 +2149,8 @@
           useEffect(() => {
               return () => {
                   Object.values(recognitionRefs.current).forEach(rec => {
+                      rec.onend = null;
+                      rec.onresult = null;
                       try { rec.stop(); } catch(e) {}
                   });
                   Object.values(pressTimers.current).forEach(timer => {
@@ -2175,6 +2169,8 @@
                   const signedValue = (formData.valueKind === 'despesa') ? -abs : abs;
                   onSave({ ...formData, value: signedValue }, originalData.current);
               }}>
+                  {voiceAvailable && <p id="voice-hint" className="voice-hint">Voz: campos com borda azul aceitam ditado. Mantenha pressionado para falar.</p>}
+                  <p className="voice-status" role="status">{voiceStatus}</p>
                   <label className="field-label">Coluna<select className="w-full border p-2 rounded mb-4" value={formData.columnId || ''} onChange={e=>h('columnId',e.target.value)} required><option value="" disabled>Escolha a coluna</option>{columns.map(col=><option key={col.id} value={col.id}>{col.title}</option>)}</select></label>
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-3 sm:gap-4 mb-4" style={{ minWidth: 0 }}>
                       <div className="col-span-1 md:col-span-2" style={{ minWidth: 0 }}>
@@ -2188,8 +2184,8 @@
                               style={{ minWidth: 0 }}
                           />
                       </div>
-                      <div style={{ minWidth: 0 }}><label className="text-xs font-bold text-gray-500">📧 EMAIL</label><input className="w-full border-2 border-blue-500 p-2 rounded" aria-label="Email" value={formData.email} onChange={e=>h('email',e.target.value)} {...(emailHandlers || {})} style={{ minWidth: 0 }} /></div>
-                      <div style={{ minWidth: 0 }}><label className="text-xs font-bold text-gray-500">📞 TELEFONE</label><input className="w-full border-2 border-blue-500 p-2 rounded" aria-label="Telefone" value={formData.phone} onChange={e=>h('phone',e.target.value)} {...(phoneHandlers || {})} style={{ minWidth: 0 }} /></div>
+                      <div style={{ minWidth: 0 }}><label className="text-xs font-bold text-gray-500">📧 EMAIL</label><input className="w-full border border-gray-300 p-2 rounded" aria-label="Email" value={formData.email} onChange={e=>h('email',e.target.value)} {...(emailHandlers || {})} style={{ minWidth: 0 }} /></div>
+                      <div style={{ minWidth: 0 }}><label className="text-xs font-bold text-gray-500">📞 TELEFONE</label><input className="w-full border border-gray-300 p-2 rounded" aria-label="Telefone" value={formData.phone} onChange={e=>h('phone',e.target.value)} {...(phoneHandlers || {})} style={{ minWidth: 0 }} /></div>
                       <div style={{ minWidth: 0 }}>
                           <div className="flex items-center justify-between">
                               <label className="text-xs font-bold text-gray-500">🔽 CATEGORIA</label>
@@ -2205,7 +2201,7 @@
                           <select className="w-full border p-2 rounded" aria-label="Responsável" value={formData.assignedTo} onChange={e=>h('assignedTo',e.target.value)} style={{ minWidth: 0 }}><option value="">-</option>{teamMembers.map(m=><option key={m} value={m}>{m}</option>)}</select>
                       </div>
 
-                      <div className="col-span-1 md:col-span-2" style={{ minWidth: 0 }}><label className="text-xs font-bold text-gray-500">📍 ENDEREÇO</label><input className="w-full border-2 border-blue-500 p-2 rounded" aria-label="Endereço" value={formData.address} onChange={e=>h('address',e.target.value)} {...(addressHandlers || {})} style={{ minWidth: 0 }} /></div>
+                      <div className="col-span-1 md:col-span-2" style={{ minWidth: 0 }}><label className="text-xs font-bold text-gray-500">📍 ENDEREÇO</label><input className="w-full border border-gray-300 p-2 rounded" aria-label="Endereço" value={formData.address} onChange={e=>h('address',e.target.value)} {...(addressHandlers || {})} style={{ minWidth: 0 }} /></div>
 
                       <div style={{ minWidth: 0 }}>
                           <label className="text-xs font-bold text-gray-500 text-center w-full block">ATIVIDADE</label>
@@ -2284,7 +2280,7 @@
                       <div style={{ minWidth: 0 }}><label className="text-xs font-bold text-gray-500">📅 PRAZO DATA</label><input type="date" className="w-full border p-2 rounded" aria-label="Data do prazo" value={formData.deadlineDate} onChange={e=>h('deadlineDate',e.target.value)} style={{ minWidth: 0 }} /></div>
                       <div style={{ minWidth: 0 }}><label className="text-xs font-bold text-gray-500">⏱️ PRAZO HORA</label><input type="time" className="w-full border p-2 rounded" aria-label="Horário do prazo" value={formData.deadlineTime} onChange={e=>h('deadlineTime',e.target.value)} style={{ minWidth: 0 }} /></div>
 
-                      <div style={{ minWidth: 0 }}><label className="text-xs font-bold text-gray-500">🔗 LINK</label><input className="w-full border-2 border-blue-500 p-2 rounded" aria-label="Link do cartão" value={formData.link} onChange={e=>h('link',e.target.value)} {...(linkHandlers || {})} style={{ minWidth: 0 }} /></div>
+                      <div style={{ minWidth: 0 }}><label className="text-xs font-bold text-gray-500">🔗 LINK</label><input className="w-full border border-gray-300 p-2 rounded" aria-label="Link do cartão" value={formData.link} onChange={e=>h('link',e.target.value)} {...(linkHandlers || {})} style={{ minWidth: 0 }} /></div>
                       <div style={{ minWidth: 0 }}>
                         <label className="text-xs font-bold text-gray-500">💲VALOR</label>
                         <div className="flex gap-2 items-center">
@@ -2407,17 +2403,26 @@
           );
       }
 
-      function Card({ card, compact, onDragStart, onFileDrop, onClick }) {
-          const showDetails = !compact;
+      function Card({ card, compact, pulseEnabled = true, now = Date.now(), onDragStart, onFileDrop, onClick }) {
+          const [hovered, setHovered] = useState(false);
+          const [focused, setFocused] = useState(false);
+          const showDetails = !compact || hovered || focused;
 
           const lastUpdated = new Date(card.lastUpdated || card.createdAt);
-          const diffDays = Math.floor((Date.now() - lastUpdated.getTime()) / 86400000);
-          const isInactive = Number.isFinite(diffDays) && diffDays > 7;
+          const diffDays = Math.floor((now - lastUpdated.getTime()) / 86400000);
+          const age = now - lastUpdated.getTime();
+          const isInactive = Number.isFinite(age) && age > 7 * 86400000;
+          const isRecent = Number.isFinite(age) && age >= 0 && age < 48 * 3600000;
+          const durationColor = {Minutos:'#22864c', Horas:'#b58a12', Dia:'#3275cc', Dias:'#263238'}[card.duration];
           return (
               <div data-card-id={card.id} role="button" tabIndex={0} aria-label={`Abrir cartão: ${card.name}`} draggable onDragStart={e => onDragStart(e, card.id)} onClick={onClick}
                     onKeyDown={e=>{if(e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')){e.preventDefault();onClick();}}}
                    onDragOver={e=>e.preventDefault()} onDrop={e=>onFileDrop(e, card.id)}
-                   className="task-card bg-white p-3 rounded border border-gray-200 cursor-pointer"
+                   data-inactive={isInactive} data-duration={durationColor ? card.duration : undefined}
+                   style={{'--card-duration-color':durationColor}}
+                   onMouseEnter={()=>setHovered(true)} onMouseLeave={()=>setHovered(false)}
+                   onFocusCapture={()=>setFocused(true)} onBlurCapture={e=>{if(!e.currentTarget.contains(e.relatedTarget))setFocused(false);}}
+                   className={`task-card bg-white p-3 rounded border border-gray-200 cursor-pointer ${pulseEnabled && isRecent && card.isPulsing !== false ? 'card-pulse' : ''}`}
                    title={(card.notes || []).map(n => n.text).join('\n')}>
 
                    <div className="flex flex-col items-start gap-1 mb-1">
@@ -2486,7 +2491,7 @@
                           {/* {card.category && <div className="text-[10px] bg-gray-100 text-gray-600 px-2 py-0.5 rounded inline-block">{card.category}</div>} */}
                       </div>
                   )}
-                  {showDetails && isInactive && <div className="card-meta">Sem atualização há {diffDays} dias</div>}
+                  {isInactive && <div className="card-meta card-inactivity">Sem atualização há {diffDays} dias</div>}
               </div>
           );
       }

@@ -1,6 +1,6 @@
 /* Basic service worker for installability + simple offline shell */
 
-const CACHE_VERSION = 'pepperhat-shell-v2';
+const CACHE_VERSION = 'pepperhat-shell-v3';
 const SHELL_ASSETS = [
   './',
   './index.html',
