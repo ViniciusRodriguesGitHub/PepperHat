@@ -1062,8 +1062,7 @@
                         if (!existingEventId) {
                             existingEventId = await findExistingEventId(card.id);
                             if (existingEventId) {
-                                const updatedCard = { ...card, googleCalendarEventId: existingEventId };
-                                triggerSave({ clients: clients.map(c => c.id === card.id ? updatedCard : c) });
+                                triggerSave({ clients: localRef.current.clients.map(c => c.id === card.id ? { ...c, googleCalendarEventId: existingEventId } : c) });
                             }
                         }
 
@@ -1081,8 +1080,7 @@
                                 resource: event
                             });
                             // Salvar ID do evento no card
-                            const updatedCard = { ...card, googleCalendarEventId: response.result.id };
-                            triggerSave({ clients: clients.map(c => c.id === card.id ? updatedCard : c) });
+                            triggerSave({ clients: localRef.current.clients.map(c => c.id === card.id ? { ...c, googleCalendarEventId: response.result.id } : c) });
                         }
                         synced++;
                     } catch (err) {
@@ -1236,12 +1234,7 @@
                         assignedTo: parsed.assignedTo,
                         rating: 3,
                         columnId: defaultColId,
-                        notes: [
-                            {
-                                text: `Importado do Google Calendar${event.description ? `\n${event.description}` : ''}`,
-                                timestamp: new Date().toISOString(),
-                            },
-                        ],
+                        notes: [],
                         createdAt: new Date().toISOString(),
                         lastUpdated: new Date().toISOString(),
                         address,
@@ -1272,8 +1265,11 @@
                     'Importar do Google Calendar',
                     `Encontramos ${uniqueNew.length} evento(s) novo(s). Criar cards na primeira coluna?`,
                     () => {
-                        triggerSave({ clients: [...clients, ...uniqueNew] });
-                        notify(`${uniqueNew.length} card(s) importado(s)!`, 'success');
+                        const current = localRef.current.clients;
+                        const linkedEvents = new Set(current.map(c => c.googleCalendarEventId).filter(Boolean));
+                        const incoming = uniqueNew.filter(c => !linkedEvents.has(c.googleCalendarEventId));
+                        triggerSave({ clients: [...current, ...incoming] });
+                        notify(`${incoming.length} card(s) importado(s)!`, 'success');
                     }
                 );
             } catch (err) {
