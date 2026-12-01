@@ -1457,7 +1457,10 @@
                     </div>
                     <button className="filter-toggle" aria-expanded={showFilters} onClick={()=>setShowFilters(!showFilters)}>Filtros{[filterCategory,filterMember,filterActivity,filterDuration].filter(Boolean).length ? ` (${[filterCategory,filterMember,filterActivity,filterDuration].filter(Boolean).length})` : ''}</button>
                     <button onClick={()=>setCompactCards(!compactCards)} className="text-sm bg-gray-100 px-3 py-1 rounded hover:bg-gray-200">{compactCards ? 'Expandir' : 'Compactar'}</button>
-                    <button type="button" className="text-sm bg-gray-100 px-3 py-1 rounded" aria-pressed={pulseEnabled} onClick={()=>{setPulseEnabled(!pulseEnabled);try{localStorage.setItem('kanban-card-pulse',pulseEnabled?'off':'on');}catch{}}}>{pulseEnabled ? 'Pausar pulso' : 'Ativar pulso'}</button>
+                    <div className="pulse-controls">
+                        <button type="button" className="text-sm bg-gray-100 px-3 py-1 rounded" aria-pressed={pulseEnabled} aria-describedby="pulse-explanation" onClick={()=>{setPulseEnabled(!pulseEnabled);try{localStorage.setItem('kanban-card-pulse',pulseEnabled?'off':'on');}catch{}}}>{pulseEnabled ? 'Pausar pulso' : 'Ativar pulso'}</button>
+                        <span id="pulse-explanation" className="pulse-caption">{pulseEnabled ? `${clients.filter(c=>getCardSignals(c,Math.max(cardClock,Date.now())).isRecent).length} recentes · 48h` : 'Pulso pausado'}{pulseEnabled && <span className="pulse-reduced-note"> · movimento reduzido: sinal fixo</span>}</span>
+                    </div>
                     {currentView === 'kanban' && <button className="organize-columns text-sm bg-gray-100 px-3 py-1 rounded" aria-pressed={editingColumns} onClick={()=>setEditingColumns(!editingColumns)}>{editingColumns ? 'Concluir organização' : 'Organizar colunas'}</button>}
 
                     <div className="flex-grow"></div>
@@ -1611,7 +1614,7 @@
 
                                     <div className="p-2 overflow-y-auto flex-grow space-y-2 custom-scrollbar">
                                         {colCards.map(c => (
-                                            <Card key={c.id} card={c} compact={compactCards} pulseEnabled={pulseEnabled} now={cardClock}
+                                            <Card key={c.id} card={c} compact={compactCards} pulseEnabled={pulseEnabled} now={Math.max(cardClock,Date.now())}
                                                 onDragStart={handleDragStart} onFileDrop={handleFileDrop}
                                                 onClick={()=>{setEditingCardId(c.id); setShowAddCard(true);}} />
                                         ))}
@@ -2403,16 +2406,23 @@
           );
       }
 
+      function getCardSignals(card, now = Date.now()) {
+          const updated = new Date(card.lastUpdated || '').getTime();
+          const created = new Date(card.createdAt || '').getTime();
+          const age = now - (Number.isFinite(updated) ? updated : created);
+          return {
+              diffDays: Math.floor(age / 86400000),
+              isInactive: Number.isFinite(age) && age > 7 * 86400000,
+              isRecent: Number.isFinite(age) && age >= 0 && age < 48 * 3600000 && card.isPulsing !== false
+          };
+      }
+
       function Card({ card, compact, pulseEnabled = true, now = Date.now(), onDragStart, onFileDrop, onClick }) {
           const [hovered, setHovered] = useState(false);
           const [focused, setFocused] = useState(false);
           const showDetails = !compact || hovered || focused;
 
-          const lastUpdated = new Date(card.lastUpdated || card.createdAt);
-          const diffDays = Math.floor((now - lastUpdated.getTime()) / 86400000);
-          const age = now - lastUpdated.getTime();
-          const isInactive = Number.isFinite(age) && age > 7 * 86400000;
-          const isRecent = Number.isFinite(age) && age >= 0 && age < 48 * 3600000;
+          const {diffDays, isInactive, isRecent} = getCardSignals(card, now);
           const durationColor = {Minutos:'#22864c', Horas:'#b58a12', Dia:'#3275cc', Dias:'#263238'}[card.duration];
           return (
               <div data-card-id={card.id} role="button" tabIndex={0} aria-label={`Abrir cartão: ${card.name}`} draggable onDragStart={e => onDragStart(e, card.id)} onClick={onClick}
@@ -2422,7 +2432,7 @@
                    style={{'--card-duration-color':durationColor}}
                    onMouseEnter={()=>setHovered(true)} onMouseLeave={()=>setHovered(false)}
                    onFocusCapture={()=>setFocused(true)} onBlurCapture={e=>{if(!e.currentTarget.contains(e.relatedTarget))setFocused(false);}}
-                   className={`task-card bg-white p-3 rounded border border-gray-200 cursor-pointer ${pulseEnabled && isRecent && card.isPulsing !== false ? 'card-pulse' : ''}`}
+                   className={`task-card bg-white p-3 rounded border border-gray-200 cursor-pointer ${pulseEnabled && isRecent ? 'card-pulse' : ''}`}
                    title={(card.notes || []).map(n => n.text).join('\n')}>
 
                    <div className="flex flex-col items-start gap-1 mb-1">
@@ -2475,6 +2485,7 @@
                   </div>
 
                   <div className="card-meta">
+                      {isRecent && <span className="card-recent-label">Atualizado recentemente</span>}
                       {card.assignedTo && <span>Responsável: {card.assignedTo}</span>}
                       {card.duration && <span>Duração: {card.duration}</span>}
                       {!!card.notes?.length && <span>{card.notes.length} {card.notes.length === 1 ? 'anotação' : 'anotações'}</span>}
