@@ -1364,6 +1364,7 @@
 
                 {saveError && <div className="save-error" role="alert"><p>{saveError}</p>
                     {readyRef.current && <button onClick={()=>queueRef.current.flush()}>Tentar salvar novamente</button>}
+                    {queueRef.current.items.length > 0 && <button onClick={saveToLocalFile}>Baixar cópia pendente</button>}
                     <button onClick={()=>{if (!queueRef.current.running && window.confirm('Descartar as alterações locais pendentes e recarregar o quadro?')) {queueRef.current.discard(); window.location.reload();}}}>Recarregar quadro</button>
                 </div>}
                 <header className="workspace-header flex justify-between items-center mb-4 shrink-0">

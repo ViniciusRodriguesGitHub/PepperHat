@@ -1,9 +1,12 @@
 /* Legacy-document collaboration: merge only fields changed by this session. */
 (function (root) {
-  const equal = (a, b) => JSON.stringify(a) === JSON.stringify(b);
   const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+  // Firestore sorts map fields. Field order must not turn the same data into a conflict.
+  const canonical = value => JSON.stringify(value, (_, item) => object(item)
+    ? Object.fromEntries(Object.keys(item).sort().map(key => [key, item[key]])) : item);
+  const equal = (a, b) => a === b || canonical(a) === canonical(b);
   function conflict(path) {
-    const error = new Error('Outra pessoa alterou ' + path + '. Recarregue para revisar as alterações.');
+    const error = new Error('Não foi possível combinar alterações em ' + path + '. As alterações pendentes continuam nesta sessão.');
     error.code = 'conflict';
     throw error;
   }
