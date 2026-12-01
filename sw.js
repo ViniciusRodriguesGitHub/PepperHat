@@ -1,9 +1,11 @@
 /* Basic service worker for installability + simple offline shell */
 
-const CACHE_VERSION = 'pepperhat-shell-v1';
+const CACHE_VERSION = 'pepperhat-shell-v2';
 const SHELL_ASSETS = [
   './',
   './index.html',
+  './sync.js',
+  './workspace.css',
   './manifest.webmanifest',
   './icons/icon-192.png',
   './icons/icon-512.png'

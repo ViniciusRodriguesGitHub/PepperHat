@@ -1,7 +1,9 @@
 <!DOCTYPE html>
-<html lang="pt-br">
+<html lang="pt-br" data-type="software">
   <head>
     <meta charset="UTF-8" />
+    <meta name="page-type" content="software" />
+    <meta name="site-kind" content="software" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="theme-color" content="#6d28d9" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
@@ -10,6 +12,8 @@
     <link rel="manifest" href="./manifest.webmanifest" />
     <!-- iOS prefers PNG for apple-touch-icon; add one when available -->
     <title>Pepper Hat - Kanban Colaborativo</title>
+    <link rel="stylesheet" href="./workspace.css" />
+    <script src="./sync.js"></script>
     <!-- Tailwind CSS -->
     <script src="https://cdn.tailwindcss.com"></script>
     <!-- React/ReactDOM -->
@@ -26,19 +30,19 @@
     <!-- FIREBASE MODULE -->
     <script type="module">
         import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
-        import { 
-            getAuth, 
-            signInAnonymously, 
-            signInWithPopup, 
+        import {
+            getAuth,
+            signInAnonymously,
+            signInWithPopup,
             GoogleAuthProvider,
             createUserWithEmailAndPassword,
             signInWithEmailAndPassword,
             signOut,
             onAuthStateChanged,
-            setPersistence, 
+            setPersistence,
             browserLocalPersistence
         } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
-        import { getFirestore, doc, setDoc, onSnapshot, collection, getDocs } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+        import { getFirestore, doc, setDoc, runTransaction, onSnapshot, collection, getDocs } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
 
         // --- CONFIGURAÇÃO DO FIREBASE (PEPPERHAT APPS) ---
         const firebaseConfig = {
@@ -63,6 +67,7 @@
 
             window.doc = doc;
             window.setDoc = setDoc;
+            window.runTransaction = runTransaction;
             window.onSnapshot = onSnapshot;
             window.collection = collection;
             window.getDocs = getDocs;
@@ -77,21 +82,10 @@
             });
         }
     </script>
-    
+
     <style>
       html, body { height: 100%; }
       .text-xxs { font-size: 0.65rem; }
-      .pulsing-alert { animation: pulse 1.5s infinite; }
-      @keyframes pulse {
-        0% { box-shadow: 0 0 0 0 rgba(59, 130, 246, 0.7); }
-        70% { box-shadow: 0 0 0 10px rgba(59, 130, 246, 0); }
-        100% { box-shadow: 0 0 0 0 rgba(59, 130, 246, 0); }
-      }
-      .pulsing-green { animation: pulse-green 1s infinite cubic-bezier(0.66, 0, 0.33, 1); }
-      @keyframes pulse-green {
-        0%, 100% { background-color: var(--card-bg-color, white); }
-        50% { background-color: var(--pulse-green-color, #d4edda); }
-      }
       .fade-in { animation: fadeIn 0.5s ease-in-out; }
       @keyframes fadeIn { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: translateY(0); } }
       /* Custom Scrollbar */
@@ -200,14 +194,6 @@
       function uid() { return Math.random().toString(36).slice(2) + Date.now().toString(36); }
       function getCurrentDateString() { const t = new Date(); return `${t.getFullYear()}-${String(t.getMonth()+1).padStart(2,'0')}-${String(t.getDate()).padStart(2,'0')}`; }
       function getCurrentTimeString() { const n = new Date(); return `${String(n.getHours()).padStart(2,'0')}:${String(n.getMinutes()).padStart(2,'0')}`; }
-      function useDebounce(callback, delay) {
-        const timeoutRef = useRef();
-        return useCallback((...args) => {
-            clearTimeout(timeoutRef.current);
-            timeoutRef.current = setTimeout(() => callback(...args), delay);
-        }, [callback, delay]);
-      }
-
       // --- APP CORE ---
       function App() {
         const [user, setUser] = useState(null);
@@ -226,11 +212,11 @@
         const handleSwitchMode = (mode) => { setStorageMode(mode); localStorage.setItem('pepperhat_storage_mode', mode); };
         const handleLogout = () => { window.auth.signOut(); setProjectId(null); setUser(null); };
 
-        if(loading) return <div className="flex items-center justify-center h-screen bg-purple-50"><div className="animate-spin rounded-full h-12 w-12 border-b-2 border-purple-700"></div></div>;
+        if(loading) return <div className="flex items-center justify-center h-screen bg-teal-50"><div className="animate-spin rounded-full h-12 w-12 border-b-2 border-teal-700"></div></div>;
         if(!user) return <AuthHome />;
         if(!projectId) return <ProjectSelection user={user} onSelectProject={id => {setProjectId(id); localStorage.setItem('pepperhat_last_project', id);}} onLogout={handleLogout} />;
 
-        return <KanbanBoard user={user} projectId={projectId} storageMode={storageMode} onSwitchMode={handleSwitchMode} onBack={() => setProjectId(null)} />;
+        return <KanbanBoard key={`${user.uid}/${projectId}/${storageMode}`} user={user} projectId={projectId} storageMode={storageMode} onSwitchMode={handleSwitchMode} onBack={() => setProjectId(null)} />;
       }
 
       // --- AUTH & PROJECT SELECTION ---
@@ -241,11 +227,11 @@
               try {
                   if(isRegister) await window.createUserWithEmailAndPassword(window.auth, email, pass);
                   else await window.signInWithEmailAndPassword(window.auth, email, pass);
-              } catch(e) { 
+              } catch(e) {
                    let msg = "Erro de autenticação.";
                    if (e.code === 'auth/operation-not-allowed') msg = "⚠️ Email/Senha não ativado no Console do Firebase.";
                    else if (e.code === 'auth/invalid-credential') msg = "Email ou senha inválidos.";
-                   setErr(msg); 
+                   setErr(msg);
               }
           };
 
@@ -284,9 +270,9 @@
                   <div className="bg-white p-8 rounded shadow-lg w-96 text-center">
                       <h1 className="text-3xl font-bold mb-4">Pepper Hat 🌶️</h1>
                       {err && <div className="bg-red-100 text-red-600 text-xs p-2 mb-2 rounded font-semibold text-left">{err}</div>}
-                      
-                      <button 
-                        onClick={handleGoogleLogin} 
+
+                      <button
+                        onClick={handleGoogleLogin}
                         className="w-full flex items-center justify-center gap-3 bg-white text-gray-700 border border-gray-300 font-semibold py-2 px-4 rounded-lg shadow-sm hover:bg-gray-50 hover:shadow transition-all mb-3"
                       >
                         <img src="https://www.gstatic.com/firebasejs/ui/2.0.0/images/auth/google.svg" className="w-5 h-5" alt="G" />
@@ -294,7 +280,7 @@
                       </button>
 
                       <button onClick={handleAnonymousLogin} className="w-full bg-gray-100 text-gray-600 p-2 rounded mb-4 hover:bg-gray-200 text-sm font-semibold">Entrar como Convidado</button>
-                      
+
                       <div className="relative flex py-2 items-center">
                         <div className="flex-grow border-t border-gray-300"></div>
                         <span className="flex-shrink-0 mx-2 text-gray-400 text-xs">ou Email</span>
@@ -304,7 +290,7 @@
                       <input className="w-full border p-2 mb-2 rounded" placeholder="Email" value={email} onChange={e=>setEmail(e.target.value)} />
                       <input className="w-full border p-2 mb-4 rounded" type="password" placeholder="Senha" value={pass} onChange={e=>setPass(e.target.value)} />
                       <div className="flex gap-2">
-                          <button onClick={()=>doLogin(false)} className="flex-1 bg-purple-600 text-white p-2 rounded hover:bg-purple-700 font-bold">Entrar</button>
+                          <button onClick={()=>doLogin(false)} className="flex-1 bg-teal-600 text-white p-2 rounded hover:bg-teal-700 font-bold">Entrar</button>
                           <button onClick={()=>doLogin(true)} className="flex-1 bg-blue-600 text-white p-2 rounded hover:bg-blue-700 font-bold">Cadastrar</button>
                       </div>
                   </div>
@@ -380,14 +366,17 @@
       const [clients, setClients] = useState([]);
       const [logs, setLogs] = useState([]);
       const [pageTitle, setPageTitle] = useState('Pepper Hat Funil');
-      const [isSaving, setIsSaving] = useState(false);
-      
+      const [saveStatus, setSaveStatus] = useState('loading');
+      const [saveError, setSaveError] = useState('');
+      const [showFilters, setShowFilters] = useState(false);
+      const [editingColumns, setEditingColumns] = useState(false);
+
       // UI
       const [currentView, setCurrentView] = useState('kanban');
         const [showAdminMenu, setShowAdminMenu] = useState(false);
         const [showAddCard, setShowAddCard] = useState(false);
         const [editingCardId, setEditingCardId] = useState(null);
-        
+
         // Modals & Filters
         const [showAddCategory, setShowAddCategory] = useState(false);
         const [showAddMemberModal, setShowAddMemberModal] = useState(false);
@@ -395,7 +384,7 @@
         const [showManageMembers, setShowManageMembers] = useState(false);
         const [isAddingColumn, setIsAddingColumn] = useState(false);
         const [showTemplateSelector, setShowTemplateSelector] = useState(false);
-        
+
         // Google Calendar
         const [googleCalendarAuth, setGoogleCalendarAuth] = useState(null); // stores access token metadata
         const [googleClientId, setGoogleClientId] = useState(localStorage.getItem('googleCalendarClientId') || '');
@@ -408,29 +397,33 @@
         const [syncError, setSyncError] = useState(false);
         const [confirmation, setConfirmation] = useState({ isOpen: false, title: '', message: '', onConfirm: null });
         const [undoStack, setUndoStack] = useState(null);
-        
+
         // Sistema de Alertas
         const [notificationsEnabled, setNotificationsEnabled] = useState(localStorage.getItem('pepperhat_notifications_enabled') === 'true');
         const [notificationPermission, setNotificationPermission] = useState(typeof Notification !== 'undefined' ? Notification.permission : 'default');
         const notifiedTasksRef = useRef(new Set()); // Armazena IDs de tarefas já notificadas
 
         const [compactCards, setCompactCards] = useState(true);
-        const [disablePulsing, setDisablePulsing] = useState(false);
+
         const [searchTerm, setSearchTerm] = useState('');
         const [filterCategory, setFilterCategory] = useState('');
         const [filterMember, setFilterMember] = useState('');
         const [filterActivity, setFilterActivity] = useState('');
         const [filterDuration, setFilterDuration] = useState('');
         const [selectedDate, setSelectedDate] = useState(new Date());
-        const [hideActivityDurationFields, setHideActivityDurationFields] = useState(false);
+
 
         const resizingRef = useRef({ isResizing: false, columnId: null, startX: 0, startWidth: 0 });
         const [draggedItem, setDraggedItem] = useState(null);
         const [dropTarget, setDropTarget] = useState(null);
-        const pendingSaveRef = useRef({}); 
-        
+        const localRef = useRef({ board: defaultBoardState, clients: [], logs: [] });
+        const readyRef = useRef(false);
+        const queueRef = useRef(null);
+        const mountedRef = useRef(true);
+
         const topScrollRef = useRef(null);
         const bottomScrollRef = useRef(null);
+        const navigationUntilRef = useRef(0);
         const [scrollWidth, setScrollWidth] = useState(0);
 
         const getDefaultColumnId = () => {
@@ -448,83 +441,77 @@
             return window.db && window.doc(window.db, 'artifacts', appId, ...path, 'pepperhat_v3', projectId);
         };
 
-        // Load & Sync
-        useEffect(() => {
-            if (!window.db) return;
-            const unsub = window.onSnapshot(getDocRef(), (doc) => {
-                setSyncError(false);
-                if (doc.exists()) {
-                    const d = doc.data();
-                    if (!resizingRef.current.isResizing) {
-                        if (d.board) {
-                            const mergedBoard = { ...defaultBoardState, ...d.board };
-                            // Garantir que activityOptions sempre inclua 'Digital'
-                            if (!mergedBoard.activityOptions || !mergedBoard.activityOptions.includes('Digital')) {
-                                mergedBoard.activityOptions = ['Interna', 'Externa', 'Digital'];
-                                // Salvar a atualização para persistir
-                                triggerSave({ board: mergedBoard });
-                            }
-                            setBoardState(mergedBoard);
-                        }
-                        // Merge clients? No, replace usually. 
-                        // Sort by 'order' if exists, else by id or date
-                        if (d.clients) {
-                            const sortedClients = [...d.clients].sort((a, b) => (a.order || 0) - (b.order || 0));
-                            setClients(sortedClients);
-                        }
-                        if (d.logs) setLogs(d.logs);
-                        if (d.pageTitle) setPageTitle(d.pageTitle); 
-                    }
-                } else {
-                    triggerSave({ board: defaultBoardState, clients: [] });
-                }
-            }, (err) => {
-                if(err.code === 'permission-denied') {
-                    setSyncError(true);
-                    if(storageMode === 'public') {
-                        setNotification({ msg: "Modo Público bloqueado. Mudando para Pessoal...", type: 'error' });
-                        setTimeout(() => onSwitchMode('private'), 1500);
-                    } else setNotification({ msg: "Erro de permissão.", type: 'error' });
-                }
-            });
-            return () => unsub();
-        }, [projectId, storageMode]);
-
-        const commit = useCallback(async () => {
-            const payload = pendingSaveRef.current;
-            if (Object.keys(payload).length === 0) return;
-            setIsSaving(true);
-            try {
-                await window.setDoc(getDocRef(), { ...payload, lastUpdated: new Date().toISOString() }, { merge: true });
-                pendingSaveRef.current = {};
-            } catch(e) { console.error(e); }
-            finally { setTimeout(() => setIsSaving(false), 500); }
-        }, [projectId, storageMode]);
-
-        const debouncedCommit = useDebounce(commit, 1000);
-
-        const triggerSave = (data) => {
-            if(data.board) setBoardState(data.board);
-            if(data.clients) setClients(data.clients);
-            if(data.logs) setLogs(data.logs);
-            pendingSaveRef.current = { ...pendingSaveRef.current, ...data };
-            debouncedCommit();
+        const normalizeBoard = board => ({ ...defaultBoardState, ...(board || {}), activityOptions: [...new Set([...(board?.activityOptions || defaultBoardState.activityOptions), 'Digital'])] });
+        const showDocument = (data) => {
+            const next = { ...data, board: normalizeBoard(data.board), clients: data.clients || [], logs: data.logs || [] };
+            localRef.current = next;
+            setBoardState(next.board); setClients(next.clients); setLogs(next.logs);
+            if (next.pageTitle) setPageTitle(next.pageTitle);
         };
+        if (!queueRef.current) queueRef.current = new KanbanSync.SaveQueue({
+            persist: changes => window.runTransaction(window.db, async transaction => {
+                const ref = getDocRef();
+                const snapshot = await transaction.get(ref);
+                const stored = snapshot.exists() ? snapshot.data() : {};
+                const remote = { ...stored, board: normalizeBoard(stored.board), clients: stored.clients || [], logs: stored.logs || [] };
+                const merged = KanbanSync.apply(remote, changes);
+                merged.lastUpdated = new Date().toISOString();
+                transaction.set(ref, merged);
+                return merged;
+            }),
+            onState: (state, error) => {
+                if (!mountedRef.current) return;
+                setSaveStatus(state);
+                setSaveError(error ? (error.code === 'conflict' ? error.message : 'Não foi possível salvar. Suas alterações continuam nesta sessão. Confira a conexão e tente novamente.') : '');
+            },
+            onSaved: data => { if (mountedRef.current) showDocument(data); }
+        });
+        useEffect(() => {
+            mountedRef.current = true;
+            if (!window.db) return;
+            const unsub = window.onSnapshot(getDocRef(), { includeMetadataChanges: true }, snapshot => {
+                setSyncError(false);
+                readyRef.current = true;
+                if (!queueRef.current.items.length && !resizingRef.current.isResizing) {
+                    showDocument(snapshot.exists() ? snapshot.data() : { board: defaultBoardState, clients: [], logs: [] });
+                    setSaveStatus(snapshot.metadata.fromCache ? 'offline' : 'saved');
+                }
+            }, () => {
+                setSyncError(true);
+                setSaveStatus('error');
+                setSaveError('Não foi possível carregar este quadro. Confira a conexão e suas permissões.');
+            });
+            const beforeUnload = event => {
+                if (queueRef.current.items.length) { event.preventDefault(); event.returnValue = ''; }
+            };
+            window.addEventListener('beforeunload', beforeUnload);
+            return () => { mountedRef.current = false; unsub(); window.removeEventListener('beforeunload', beforeUnload); queueRef.current.flush(); };
+        }, []);
 
-        const addLogEntry = (entry) => {
+        const triggerSave = data => {
+            if (!readyRef.current) { notify('Aguarde o carregamento do quadro antes de editar.', 'error'); return; }
+            const base = {};
+            for (const key of Object.keys(data)) base[key] = localRef.current[key];
+            localRef.current = { ...localRef.current, ...data };
+            if (data.board) setBoardState(data.board);
+            if (data.clients) setClients(data.clients);
+            if (data.logs) setLogs(data.logs);
+            queueRef.current.enqueue({ base, desired: data });
+        };
+        const leaveBoard = action => {
+            if (queueRef.current.items.length) {
+                notify('Salve as alterações pendentes ou descarte-as antes de sair.', 'error');
+                return;
+            }
+            action();
+        };
+        const addLogEntry = entry => {
             const base = { id: uid(), timestamp: new Date().toISOString() };
-            const newLogs = [...logs, { ...base, ...entry }];
-            triggerSave({ logs: newLogs });
+            triggerSave({ logs: [...localRef.current.logs, { ...base, ...entry }] });
         };
 
         // Actions
         const handleDragStart = (e, id) => { setDraggedItem(id); e.dataTransfer.setData('text', id); };
-        const handleCardDragOver = (e, cardId, index, columnId) => {
-            e.preventDefault();
-            if (draggedItem && draggedItem !== cardId) {
-                setDropTarget({ columnId, index });
-            }
-        };
         const handleDrop = (e, targetCol) => {
             e.preventDefault();
             const id = e.dataTransfer.getData('text');
@@ -543,7 +530,7 @@
                             { field: 'coluna', before: oldCol, after: newCol }
                         ]
                     });
-                    return { ...c, columnId: targetCol, lastUpdated: new Date().toISOString(), pulsingDisabled: false };
+                    return { ...c, columnId: targetCol, lastUpdated: new Date().toISOString() };
                 }
                 return c;
             });
@@ -553,42 +540,32 @@
 
         const handleFileDrop = (e, cardId) => {
             e.preventDefault();
+            if (!e.dataTransfer.files.length) return;
             e.stopPropagation();
-            const files = Array.from(e.dataTransfer.files);
-            if(files.length > 0) {
-                const newClients = clients.map(c => {
-                    if(c.id === cardId) {
-                        const fileNotes = files.map(f => ({ text: `Arquivo anexado: ${f.name}`, timestamp: new Date().toISOString() }));
-                        return { ...c, notes: [...(c.notes||[]), ...fileNotes], lastUpdated: new Date().toISOString() };
-                    }
-                    return c;
-                });
-                triggerSave({ clients: newClients });
-                notify(`${files.length} arquivo(s) anexado(s)!`);
-            }
+            notify('Arquivos não são armazenados aqui. Cole um link no cartão para compartilhar o arquivo.', 'error');
         };
 
         const applyTemplate = (templateKey) => {
             const template = columnTemplates[templateKey];
             if (!template) return;
-            
+
             const newColumns = {};
             const newColumnOrder = [];
             const newColumnWidths = {};
-            
+
             template.columns.forEach(col => {
                 newColumns[col.id] = { id: col.id, title: col.title, color: col.color };
                 newColumnOrder.push(col.id);
                 newColumnWidths[col.id] = 280;
             });
-            
-            triggerSave({ 
-                board: { 
-                    ...boardState, 
-                    columns: newColumns, 
+
+            triggerSave({
+                board: {
+                    ...boardState,
+                    columns: newColumns,
                     columnOrder: newColumnOrder,
                     columnWidths: newColumnWidths
-                } 
+                }
             });
             notify(`Template "${template.name}" aplicado com sucesso!`, 'success');
         };
@@ -638,7 +615,7 @@
                 const idx = newOrder.indexOf('arquivados');
                 if(idx > -1) newOrder.splice(idx, 0, undoStack.data.id);
                 else newOrder.push(undoStack.data.id);
-                
+
                 triggerSave({ board: { ...boardState, columns: newCols, columnOrder: newOrder } });
                 if(undoStack.relatedClients) {
                      const restoredClients = [...clients, ...undoStack.relatedClients.filter(rc => !clients.find(c => c.id === rc.id))];
@@ -654,32 +631,37 @@
                 const r = resizingRef.current;
                 if(!r.isResizing) return;
                 const w = Math.max(220, Math.min(720, r.startW + (e.clientX - r.startX)));
-                setBoardState(p => ({ ...p, columnWidths: { ...p.columnWidths, [r.colId]: w } }));
+                r.preview = { ...r.baseBoard, columnWidths: { ...r.baseBoard.columnWidths, [r.colId]: w } };
+                setBoardState(r.preview);
             };
             const onUp = () => {
                 if(resizingRef.current.isResizing) {
-                    setBoardState(curr => { triggerSave({ board: curr }); return curr; });
+                    const preview = resizingRef.current.preview;
                     resizingRef.current = { isResizing: false };
+                    if (preview) triggerSave({ board: preview });
                 }
             };
             window.addEventListener('mousemove', onMove); window.addEventListener('mouseup', onUp);
             return () => { window.removeEventListener('mousemove', onMove); window.removeEventListener('mouseup', onUp); };
         }, []);
-        
+
         useEffect(() => {
             const top = topScrollRef.current;
             const bottom = bottomScrollRef.current;
             if (!top || !bottom) return;
-            const handleTopScroll = () => { if(bottom) bottom.scrollLeft = top.scrollLeft; };
-            const handleBottomScroll = () => { if(top) top.scrollLeft = bottom.scrollLeft; };
+            const handleTopScroll = () => { if(Date.now() >= navigationUntilRef.current && Math.abs(bottom.scrollLeft - top.scrollLeft) > 1) bottom.scrollLeft = top.scrollLeft; };
+            const handleBottomScroll = () => { if(Math.abs(top.scrollLeft - bottom.scrollLeft) > 1) top.scrollLeft = bottom.scrollLeft; };
+            const handleScrollEnd = () => { navigationUntilRef.current = 0; };
             top.addEventListener('scroll', handleTopScroll);
             bottom.addEventListener('scroll', handleBottomScroll);
+            bottom.addEventListener('scrollend', handleScrollEnd);
             const updateWidth = () => { if(bottom) setScrollWidth(bottom.scrollWidth); };
             updateWidth();
             window.addEventListener('resize', updateWidth);
             return () => {
                 top.removeEventListener('scroll', handleTopScroll);
                 bottom.removeEventListener('scroll', handleBottomScroll);
+                bottom.removeEventListener('scrollend', handleScrollEnd);
                 window.removeEventListener('resize', updateWidth);
             };
         }, [boardState, clients, currentView]);
@@ -700,7 +682,7 @@
                 notify('Seu navegador não suporta notificações', 'error');
                 return false;
             }
-            
+
             if (Notification.permission === 'granted') {
                 setNotificationPermission('granted');
                 setNotificationsEnabled(true);
@@ -708,7 +690,7 @@
                 notify('Notificações ativadas! Você receberá alertas 1 hora antes das tarefas.', 'success');
                 return true;
             }
-            
+
             if (Notification.permission !== 'denied') {
                 const permission = await Notification.requestPermission();
                 setNotificationPermission(permission);
@@ -739,28 +721,28 @@
 
         const checkUpcomingTasks = useCallback(() => {
             if (!notificationsEnabled || typeof Notification === 'undefined' || Notification.permission !== 'granted') return;
-            
+
             const now = new Date();
             const oneHourFromNow = new Date(now.getTime() + 60 * 60 * 1000); // 1 hora
-            
+
             clients.forEach(card => {
                 if (!card.deadlineDate || !card.deadlineTime) return;
-                
+
                 try {
-                    const deadlineTime = card.deadlineTime || '00:00';
+                    const deadlineTime = card.deadlineTime || '23:59';
                     const deadlineDateTime = new Date(`${card.deadlineDate}T${deadlineTime}:00`);
-                    
+
                     // Verifica se está entre agora e 1 hora a partir de agora
                     if (deadlineDateTime >= now && deadlineDateTime <= oneHourFromNow) {
                         const taskId = `${card.id}_${deadlineDateTime.getTime()}`;
-                        
+
                         // Evita notificações duplicadas
                         if (!notifiedTasksRef.current.has(taskId)) {
                             notifiedTasksRef.current.add(taskId);
-                            
+
                             const timeUntil = Math.round((deadlineDateTime - now) / 1000 / 60); // minutos
                             const timeText = timeUntil < 1 ? 'menos de 1 minuto' : `${timeUntil} minuto${timeUntil > 1 ? 's' : ''}`;
-                            
+
                             new Notification(`Tarefa iniciando em breve!`, {
                                 body: `${card.name || 'Tarefa sem nome'} - Inicia em ${timeText}`,
                                 icon: '/favicon.ico', // Pode ser ajustado
@@ -769,7 +751,7 @@
                             });
                         }
                     }
-                    
+
                     // Remove IDs antigos (tarefas que já passaram há mais de 2 horas)
                     const twoHoursAgo = now.getTime() - (2 * 60 * 60 * 1000);
                     if (deadlineDateTime.getTime() < twoHoursAgo) {
@@ -784,15 +766,15 @@
         // Sistema de Alertas - Verificação periódica
         useEffect(() => {
             if (!notificationsEnabled || typeof Notification === 'undefined' || Notification.permission !== 'granted') return;
-            
+
             // Verifica imediatamente
             checkUpcomingTasks();
-            
+
             // Verifica a cada minuto
             const interval = setInterval(() => {
                 checkUpcomingTasks();
             }, 60000); // 60 segundos
-            
+
             return () => clearInterval(interval);
         }, [notificationsEnabled, checkUpcomingTasks]);
 
@@ -821,7 +803,7 @@
                 } catch(err) { notify(err.message, 'error'); }
             };
             reader.readAsText(file);
-            event.target.value = ''; 
+            event.target.value = '';
         };
 
         const importFromGoogleSheets = () => {
@@ -1302,12 +1284,65 @@
             }
         };
 
+        useEffect(() => {
+            if (!showAddCard) return;
+            const previous = document.activeElement;
+            const dialog = document.querySelector('[role="dialog"]');
+            if (!dialog) return;
+            const controls = () => Array.from(dialog.querySelectorAll('button,input,select,textarea,a[href]')).filter(el=>!el.disabled && el.getClientRects().length);
+            (dialog.querySelector('input[required]') || controls()[0])?.focus();
+            const handleKey = event => {
+                if (event.key === 'Escape') { event.preventDefault(); setShowAddCard(false); }
+                if (event.key !== 'Tab') return;
+                const list = controls();
+                const first = list[0], last = list[list.length-1];
+                if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last?.focus(); }
+                else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first?.focus(); }
+            };
+            dialog.addEventListener('keydown', handleKey);
+            return () => { dialog.removeEventListener('keydown', handleKey); if(previous?.isConnected) previous.focus(); };
+        }, [showAddCard]);
+
+        const cardsByColumn = useMemo(() => {
+            const query = searchTerm.trim().toLowerCase();
+            const visible = clients
+                                .filter(c => !filterCategory || c.category === filterCategory)
+                                .filter(c => !filterMember || c.assignedTo === filterMember)
+                                .filter(c => !filterActivity || c.activity === filterActivity)
+                                .filter(c => !filterDuration || c.duration === filterDuration)
+                                .filter(c => !query || (c.name||'').toLowerCase().includes(query) || (c.address||'').toLowerCase().includes(query) || (c.notes||[]).some(n => String(n.text || '').toLowerCase().includes(query)))
+                                .sort((a, b) => {
+                                    const aHas = !!a.deadlineDate;
+                                    const bHas = !!b.deadlineDate;
+                                    if (!aHas && !bHas) return (a.order || 0) - (b.order || 0);
+                                    if (!aHas) return -1;
+                                    if (!bHas) return 1;
+                                    const aDt = new Date(`${a.deadlineDate}T${a.deadlineTime || '00:00'}:00`);
+                                    const bDt = new Date(`${b.deadlineDate}T${b.deadlineTime || '00:00'}:00`);
+                                    const diff = aDt - bDt;
+                                    if (diff !== 0) return diff;
+                                    return (a.order || 0) - (b.order || 0);
+                                });
+            const groups = new Map();
+            for (const card of visible) {
+                if (!groups.has(card.columnId)) groups.set(card.columnId, []);
+                groups.get(card.columnId).push(card);
+            }
+            return groups;
+        }, [clients, filterCategory, filterMember, filterActivity, filterDuration, searchTerm]);
+
+        const columnTotals = useMemo(() => {
+            const counts = new Map();
+            for (const card of clients) counts.set(card.columnId, (counts.get(card.columnId) || 0) + 1);
+            return counts;
+        }, [clients]);
+
         const getColumns = () => boardState.columnOrder.map(id => boardState.columns[id]).filter(Boolean);
 
         return (
-            <div className="max-w-full mx-auto p-2 sm:p-4 md:p-8 fade-in bg-stone-50">
-                {notification && <div className={`fixed top-4 right-4 p-4 rounded shadow-xl z-50 text-white ${notification.type==='error'?'bg-red-500':'bg-green-600'}`}>{notification.msg} {syncError && <button onClick={()=>onSwitchMode('private')} className="ml-2 underline">Mudar Pessoal</button>}</div>}
-                
+            <div className="workspace max-w-full mx-auto p-2 sm:p-4 md:p-8 bg-stone-50">
+                {notification && <div className={`fixed top-4 right-4 p-4 rounded shadow-xl z-50 text-white ${notification.type==='error'?'bg-red-500':'bg-green-600'}`}>{notification.msg} {syncError && <button onClick={()=>leaveBoard(()=>onSwitchMode('private'))} className="ml-2 underline">Mudar Pessoal</button>}</div>}
+
                 {confirmation.isOpen && (
                     <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-[60]">
                         <div className="bg-white p-6 rounded w-96">
@@ -1320,38 +1355,40 @@
                         </div>
                     </div>
                 )}
-                
-                <div className="fixed bottom-4 right-4 z-40 flex gap-2">
-                     <div className={`px-3 py-1 rounded-full text-xs font-bold shadow-lg cursor-pointer transition-all ${storageMode === 'public' ? 'bg-blue-500 text-white' : 'bg-gray-300 text-gray-600'}`} onClick={() => onSwitchMode('public')}>Colaborativo</div>
-                     <div className={`px-3 py-1 rounded-full text-xs font-bold shadow-lg cursor-pointer transition-all ${storageMode === 'private' ? 'bg-purple-500 text-white' : 'bg-gray-300 text-gray-600'}`} onClick={() => onSwitchMode('private')}>Pessoal</div>
-                </div>
 
-                <header className="flex justify-between items-center mb-4 shrink-0">
+
+
+                {saveError && <div className="save-error" role="alert"><p>{saveError}</p>
+                    {readyRef.current && <button onClick={()=>queueRef.current.flush()}>Tentar salvar novamente</button>}
+                    <button onClick={()=>{if (!queueRef.current.running && window.confirm('Descartar as alterações locais pendentes e recarregar o quadro?')) {queueRef.current.discard(); window.location.reload();}}}>Recarregar quadro</button>
+                </div>}
+                <header className="workspace-header flex justify-between items-center mb-4 shrink-0">
                     <div>
                         <div className="flex items-center gap-2 text-sm text-gray-500">
-                            <button onClick={onBack} className="hover:underline">← Voltar</button> • <span className="font-mono bg-gray-100 px-1 rounded">{projectId}</span>
+                            <button onClick={()=>leaveBoard(onBack)} className="hover:underline">← Voltar</button> • <span className="font-mono bg-gray-100 px-1 rounded">{projectId}</span>
                         </div>
                         <h1 className="text-2xl font-bold text-gray-800">{pageTitle}</h1>
                     </div>
                     <div className="flex gap-2 items-center">
-                        <a href="./consenso/syncpriv-app/" target="_blank" className="flex items-center gap-2 px-4 py-2 bg-gradient-to-r from-blue-600 to-blue-700 text-white rounded-lg shadow-md hover:shadow-lg hover:from-blue-700 hover:to-blue-800 transition-all font-semibold">
+                        <a href="./consenso/syncpriv-app/" aria-label="Abrir Consenso" target="_blank" rel="noopener" className="flex items-center gap-2 px-4 py-2 bg-gradient-to-r from-blue-600 to-blue-700 text-white rounded-lg shadow-md hover:shadow-lg hover:from-blue-700 hover:to-blue-800 transition-all font-semibold">
                             <svg className="w-5 h-5" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
                                 <path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm-2 15l-5-5 1.41-1.41L10 14.17l7.59-7.59L19 8l-9 9z" fill="currentColor"/>
                             </svg>
                             <span className="hidden sm:inline">Consenso</span>
                         </a>
                         {undoStack && <button onClick={handleUndo} className="bg-yellow-500 text-white px-3 py-1 rounded shadow animate-pulse font-bold">↩ Desfazer</button>}
-                        <span className={`text-xs font-bold px-2 py-1 rounded uppercase ${isSaving ? 'bg-yellow-100 text-yellow-800' : 'bg-green-100 text-green-800'}`}>{isSaving ? 'Salvando...' : 'Salvo'}</span>
+                        <span role="status" aria-live="polite" className={`save-status save-${saveStatus}`}>{{loading:'Carregando…',pending:'Alterações pendentes',saving:'Salvando…',saved:'Salvo',offline:'Sem conexão confirmada',error:'Não salvo'}[saveStatus]}</span>
                         <div className="relative">
-                            <button onClick={()=>setShowAdminMenu(!showAdminMenu)} className="bg-gray-800 text-white px-3 py-1 rounded shadow">Opções</button>
+                            <button aria-expanded={showAdminMenu} aria-controls="board-options" onKeyDown={e=>{if(e.key==='Escape')setShowAdminMenu(false);}} onClick={()=>setShowAdminMenu(!showAdminMenu)} className="bg-gray-800 text-white px-3 py-1 rounded shadow">Opções</button>
                             {showAdminMenu && (
-                                <div className="absolute right-0 mt-1 w-56 bg-white rounded shadow-xl border py-1 z-20 text-sm">
+                                <div id="board-options" className="options-menu absolute right-0 mt-1 w-56 bg-white rounded shadow-xl border py-1 z-20 text-sm">
                                     <button onClick={()=>{setShowAddCard(true); setEditingCardId(null); setShowAdminMenu(false);}} className="block w-full text-left px-4 py-2 hover:bg-gray-100">+ Card</button>
                                     <button onClick={()=>{setIsAddingColumn(true); setShowAdminMenu(false);}} className="block w-full text-left px-4 py-2 hover:bg-gray-100">+ Coluna</button>
+                                    <button onClick={()=>{setEditingColumns(!editingColumns); setShowAdminMenu(false);}} className="block w-full text-left px-4 py-2 hover:bg-gray-100">{editingColumns ? 'Concluir organização' : 'Organizar colunas'}</button>
                                     <hr className="my-1"/>
                                     <button onClick={()=>{setShowManageCategories(true); setShowAdminMenu(false);}} className="block w-full text-left px-4 py-2 hover:bg-gray-100">📋 Gerenciar Categorias</button>
                                     <button onClick={()=>{setShowManageMembers(true); setShowAdminMenu(false);}} className="block w-full text-left px-4 py-2 hover:bg-gray-100">👥 Gerenciar Responsáveis</button>
-                                    <button onClick={()=>{triggerSave({ board: {...boardState, columnsLocked: !boardState.columnsLocked} }); setShowAdminMenu(false);}} className="block w-full text-left px-4 py-2 hover:bg-gray-100 text-purple-600 font-bold">{boardState.columnsLocked ? '🔓 Destravar Colunas' : '🔒 Travar Colunas'}</button>
+                                    <button onClick={()=>{triggerSave({ board: {...boardState, columnsLocked: !boardState.columnsLocked} }); setShowAdminMenu(false);}} className="block w-full text-left px-4 py-2 hover:bg-gray-100 text-teal-600 font-bold">{boardState.columnsLocked ? '🔓 Destravar Colunas' : '🔒 Travar Colunas'}</button>
                                     <hr className="my-1"/>
                                     <button onClick={saveToLocalFile} className="block w-full text-left px-4 py-2 hover:bg-gray-100">Backup JSON</button>
                                     <button onClick={() => document.getElementById('importFile').click()} className="block w-full text-left px-4 py-2 hover:bg-gray-100">Importar JSON</button>
@@ -1372,8 +1409,8 @@
                                         📥 Importar do Google Calendar
                                     </button>
                                     <hr className="my-1"/>
-                                    <button 
-                                        onClick={() => { toggleNotifications(); setShowAdminMenu(false); }} 
+                                    <button
+                                        onClick={() => { toggleNotifications(); setShowAdminMenu(false); }}
                                         className={`block w-full text-left px-4 py-2 hover:bg-gray-100 ${notificationsEnabled ? 'text-green-600 font-bold' : 'text-gray-800'}`}
                                     >
                                         {notificationsEnabled ? '🔔 Notificações: Ativadas' : '🔕 Notificações: Desativadas'}
@@ -1400,34 +1437,59 @@
                                         </button>
                                     )}
                                     <div className="border-t my-1"></div>
-                                    <button onClick={onBack} className="block w-full text-left px-4 py-2 hover:bg-gray-100 text-red-600">Sair</button>
+                                    <button onClick={()=>leaveBoard(onBack)} className="block w-full text-left px-4 py-2 hover:bg-gray-100 text-red-600">Sair</button>
                                 </div>
                             )}
                         </div>
                         <input id="importFile" type="file" accept=".json" onChange={importFromLocalFile} className="hidden" />
                     </div>
+                <div className="storage-switch flex gap-2" role="group" aria-label="Modo do quadro">
+                     <button type="button" aria-pressed={storageMode === 'public'} className={storageMode === 'public' ? 'mode-active' : ''} onClick={() => leaveBoard(()=>onSwitchMode('public'))}>Colaborativo</button>
+                     <button type="button" aria-pressed={storageMode === 'private'} className={storageMode === 'private' ? 'mode-active' : ''} onClick={() => leaveBoard(()=>onSwitchMode('private'))}>Pessoal</button>
+                </div>
                 </header>
 
-        <div className="flex flex-wrap gap-2 mb-4 items-center bg-white p-2 rounded shadow-sm shrink-0">
+        <div className={`workspace-toolbar flex flex-wrap gap-2 mb-4 items-center bg-white p-2 rounded shadow-sm shrink-0 ${showFilters ? 'filters-open' : ''}`}>
                     <div className="flex bg-gray-100 rounded p-1">
-                        {['kanban', 'calendar', 'list', 'logs'].map(v => <button key={v} onClick={()=>setCurrentView(v)} className={`px-3 py-1 rounded text-sm capitalize ${currentView===v ? 'bg-white shadow font-bold' : 'text-gray-500'}`}>{v}</button>)}
+                        {['kanban', 'calendar', 'list', 'logs'].map(v => <button key={v} aria-pressed={currentView===v} onClick={()=>setCurrentView(v)} className={`px-3 py-1 rounded text-sm ${currentView===v ? 'bg-white shadow font-bold' : 'text-gray-500'}`}>{{kanban:'Quadro',calendar:'Calendário',list:'Lista',logs:'Histórico'}[v]}</button>)}
                     </div>
-                    <div className="w-px h-6 bg-gray-300 mx-1"></div>
+                    <button className="filter-toggle" aria-expanded={showFilters} onClick={()=>setShowFilters(!showFilters)}>Filtros{[filterCategory,filterMember,filterActivity,filterDuration].filter(Boolean).length ? ` (${[filterCategory,filterMember,filterActivity,filterDuration].filter(Boolean).length})` : ''}</button>
                     <button onClick={()=>setCompactCards(!compactCards)} className="text-sm bg-gray-100 px-3 py-1 rounded hover:bg-gray-200">{compactCards ? 'Expandir' : 'Compactar'}</button>
-                    <button onClick={()=>setDisablePulsing(!disablePulsing)} className="text-sm bg-gray-100 px-3 py-1 rounded hover:bg-gray-200">{disablePulsing ? 'Ativar' : 'Desativar'} Pulso</button>
-                    
+                    {currentView === 'kanban' && <button className="organize-columns text-sm bg-gray-100 px-3 py-1 rounded" aria-pressed={editingColumns} onClick={()=>setEditingColumns(!editingColumns)}>{editingColumns ? 'Concluir organização' : 'Organizar colunas'}</button>}
+
                     <div className="flex-grow"></div>
-                    <select className="border rounded p-1 text-sm" value={filterCategory} onChange={e=>setFilterCategory(e.target.value)}><option value="">Categ.</option>{boardState.categories.map(c=><option key={c} value={c}>{c}</option>)}</select>
-                    <select value={filterMember} onChange={(e) => setFilterMember(e.target.value)} className="p-1 text-sm border rounded-md max-w-[120px]"><option value="">Todos Memb.</option>{boardState.teamMembers.map(m => <option key={m} value={m}>{m}</option>)}</select>
-                    <select value={filterActivity} onChange={(e) => setFilterActivity(e.target.value)} className="p-1 text-sm border rounded-md max-w-[120px]"><option value="">Atividade</option>{boardState.activityOptions.map(a => <option key={a} value={a}>{a}</option>)}</select>
-                    <select value={filterDuration} onChange={(e) => setFilterDuration(e.target.value)} className="p-1 text-sm border rounded-md max-w-[120px]"><option value="">Duração</option>{boardState.durationOptions.map(d => <option key={d} value={d}>{d}</option>)}</select>
-                    
-                    <input type="text" placeholder="Buscar..." value={searchTerm} onChange={e => setSearchTerm(e.target.value)} className="px-3 py-1 border rounded-md text-sm w-32 focus:w-48 transition-all outline-none" />
+                    <select aria-label="Filtrar por categoria" className="border rounded p-1 text-sm" value={filterCategory} onChange={e=>setFilterCategory(e.target.value)}><option value="">Categorias</option>{boardState.categories.map(c=><option key={c} value={c}>{c}</option>)}</select>
+                    <select aria-label="Filtrar por responsável" value={filterMember} onChange={(e) => setFilterMember(e.target.value)} className="p-1 text-sm border rounded-md max-w-[120px]"><option value="">Responsáveis</option>{boardState.teamMembers.map(m => <option key={m} value={m}>{m}</option>)}</select>
+                    <select aria-label="Filtrar por atividade" value={filterActivity} onChange={(e) => setFilterActivity(e.target.value)} className="p-1 text-sm border rounded-md max-w-[120px]"><option value="">Atividades</option>{boardState.activityOptions.map(a => <option key={a} value={a}>{a}</option>)}</select>
+                    <select aria-label="Filtrar por duração" value={filterDuration} onChange={(e) => setFilterDuration(e.target.value)} className="p-1 text-sm border rounded-md max-w-[120px]"><option value="">Duração</option>{boardState.durationOptions.map(d => <option key={d} value={d}>{d}</option>)}</select>
+
+                    <input aria-label="Buscar cartões" type="search" placeholder="Buscar cartões…" value={searchTerm} onChange={e => setSearchTerm(e.target.value)} className="px-3 py-1 border rounded-md text-sm w-32" />
                 </div>
+
+                {currentView === 'kanban' && boardState.columnOrder.length > 0 && (
+                    <label className="flex items-center gap-2 mb-2 text-sm font-medium text-gray-700 shrink-0">
+                        Ir para coluna
+                        <select className="min-h-[44px] min-w-0 flex-1 sm:flex-none border rounded px-3 bg-white" defaultValue=""
+                            onChange={e => {
+                                const board = bottomScrollRef.current;
+                                const column = board && Array.from(board.children).find(child => child.dataset.columnId === e.target.value);
+                                if (column) {
+                                    navigationUntilRef.current = Date.now() + 1500;
+                                    board.scrollTo({ left: board.scrollLeft + column.getBoundingClientRect().left - board.getBoundingClientRect().left, behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
+                                }
+                                e.target.value = '';
+                            }}>
+                            <option value="" disabled>Selecionar coluna</option>
+                            {boardState.columnOrder.map(id => boardState.columns[id] && (
+                                <option key={id} value={id}>{boardState.columns[id].title} ({columnTotals.get(id) || 0} cartões no total)</option>
+                            ))}
+                        </select>
+                    </label>
+                )}
 
                 {/* SCROLLBAR SUPERIOR */}
                 {currentView === 'kanban' && (
-                    <div ref={topScrollRef} className="overflow-x-auto h-4 mb-1 custom-scrollbar flex-shrink-0">
+                    <div ref={topScrollRef} className="top-scroll overflow-x-auto h-4 mb-1 custom-scrollbar flex-shrink-0">
                         <div style={{ width: scrollWidth, height: '1px' }}></div>
                     </div>
                 )}
@@ -1441,25 +1503,25 @@
                                 <h2 className="text-3xl font-bold text-gray-800 mb-2">Seu Kanban está vazio!</h2>
                                 <p className="text-gray-600 text-lg">Escolha um template abaixo para começar rapidamente ou crie colunas personalizadas.</p>
                             </div>
-                            
+
                             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 mb-6">
                                 {Object.entries(columnTemplates).map(([key, template]) => (
-                                    <div 
+                                    <div
                                         key={key}
                                         onClick={() => applyTemplate(key)}
-                                        className="border-2 border-gray-200 rounded-lg p-6 hover:border-purple-500 hover:shadow-lg transition-all cursor-pointer bg-gradient-to-br from-white to-gray-50 group"
+                                        className="border-2 border-gray-200 rounded-lg p-6 hover:border-teal-500 hover:shadow-lg transition-all cursor-pointer bg-gradient-to-br from-white to-gray-50 group"
                                     >
                                         <div className="flex items-start gap-3 mb-3">
                                             <span className="text-4xl">{template.icon}</span>
                                             <div className="flex-1">
-                                                <h3 className="font-bold text-lg text-gray-800 group-hover:text-purple-600 transition-colors">{template.name}</h3>
+                                                <h3 className="font-bold text-lg text-gray-800 group-hover:text-teal-600 transition-colors">{template.name}</h3>
                                                 <p className="text-sm text-gray-600 mt-1">{template.description}</p>
                                             </div>
                                         </div>
                                         <div className="mt-4 pt-4 border-t border-gray-200">
                                             <div className="flex flex-wrap gap-2">
                                                 {template.columns.map((col, idx) => (
-                                                    <span 
+                                                    <span
                                                         key={idx}
                                                         className="text-xs px-2 py-1 rounded-full bg-gray-100 text-gray-700"
                                                         style={{ backgroundColor: col.color + '40' }}
@@ -1473,17 +1535,17 @@
                                             </div>
                                         </div>
                                         <div className="mt-4 pt-4 border-t border-gray-200">
-                                            <button className="w-full bg-purple-600 text-white py-2 rounded-lg font-semibold hover:bg-purple-700 transition-colors">
+                                            <button className="w-full bg-teal-600 text-white py-2 rounded-lg font-semibold hover:bg-teal-700 transition-colors">
                                                 Usar este template →
                                             </button>
                                         </div>
                                     </div>
                                 ))}
                             </div>
-                            
+
                             <div className="text-center pt-6 border-t border-gray-200">
                                 <p className="text-gray-600 mb-4">Ou prefere criar suas próprias colunas?</p>
-                                <button 
+                                <button
                                     onClick={() => setIsAddingColumn(true)}
                                     className="px-6 py-2 bg-gray-200 text-gray-700 rounded-lg font-semibold hover:bg-gray-300 transition-colors"
                                 >
@@ -1493,47 +1555,29 @@
                         </div>
                     </div>
                 ) : currentView === 'kanban' ? (
-                    <div ref={bottomScrollRef} className="flex-grow overflow-x-auto overflow-y-hidden flex gap-2 sm:gap-4 pb-2 custom-scrollbar" style={{ minWidth: 0, WebkitOverflowScrolling: 'touch' }}>
+                    <div ref={bottomScrollRef} onDragEnd={()=>{setDraggedItem(null);setDropTarget(null);}} className="board-rail flex-grow overflow-x-auto overflow-y-hidden flex gap-2 sm:gap-4 pb-2 custom-scrollbar" style={{ minWidth: 0, WebkitOverflowScrolling: 'touch' }}>
                         {(boardState.columnOrder||[]).map(colId => {
                             const col = boardState.columns[colId];
                             if(!col) return null;
-                            
+
                             // Filter AND Sort cards (sem prazo no topo, depois por prazo mais próximo)
-                            const colCards = clients
-                                .filter(c => c.columnId === colId)
-                                .filter(c => !filterCategory || c.category === filterCategory)
-                                .filter(c => !filterMember || c.assignedTo === filterMember)
-                                .filter(c => !filterActivity || c.activity === filterActivity)
-                                .filter(c => !filterDuration || c.duration === filterDuration)
-                                .filter(c => !searchTerm || (c.name||'').toLowerCase().includes(searchTerm.toLowerCase()) || (c.address||'').toLowerCase().includes(searchTerm.toLowerCase()) || (c.notes||[]).some(n => n.text.toLowerCase().includes(searchTerm.toLowerCase())))
-                                .sort((a, b) => {
-                                    const aHas = !!a.deadlineDate;
-                                    const bHas = !!b.deadlineDate;
-                                    if (!aHas && !bHas) return (a.order || 0) - (b.order || 0);
-                                    if (!aHas) return -1;
-                                    if (!bHas) return 1;
-                                    const aDt = new Date(`${a.deadlineDate}T${a.deadlineTime || '00:00'}:00`);
-                                    const bDt = new Date(`${b.deadlineDate}T${b.deadlineTime || '00:00'}:00`);
-                                    const diff = aDt - bDt;
-                                    if (diff !== 0) return diff;
-                                    return (a.order || 0) - (b.order || 0);
-                                });
+                            const colCards = cardsByColumn.get(colId) || [];
 
                             const width = boardState.columnWidths?.[colId] ?? 280;
 
                             return (
-                                <div key={col.id} onDragOver={e=>{e.preventDefault(); if(draggedItem) setDropTarget({ columnId: colId, index: colCards.length });}} onDrop={e=>handleDrop(e, colId)} onDragLeave={()=>setDropTarget(null)}
+                                <div key={col.id} data-column-id={colId} data-drop-active={dropTarget?.columnId === colId && !!draggedItem} onDragOver={e=>{e.preventDefault(); if(draggedItem) setDropTarget({ columnId: colId });}} onDrop={e=>handleDrop(e, colId)} onDragLeave={e=>{if(!e.currentTarget.contains(e.relatedTarget)) setDropTarget(null);}}
                                      className="flex-shrink-0 flex flex-col bg-gray-50 rounded-xl shadow border border-gray-200 h-full max-h-full relative"
-                                     style={{ width: width, minWidth: 'min(220px, calc(100vw - 3rem))', maxWidth: 'calc(100vw - 3rem)', backgroundColor: col.color || '#f3f4f6' }}>
-                                    
-                                    <div className="p-3 font-bold text-gray-700 flex justify-between items-center border-b border-black/5">
+                                     style={{ width: width, minWidth: 'min(220px, calc(100vw - 3rem))', maxWidth: 'calc(100vw - 3rem)', '--column-color': col.color || '#c1d2da' }}>
+
+                                    <div className="p-3 font-bold text-gray-700 flex flex-wrap gap-2 justify-between items-center border-b border-black/5">
                                         <span>{col.title} <span className="text-xs bg-white/50 px-1 rounded">{colCards.length}</span></span>
-                                        {!boardState.columnsLocked ? (
+                                        {editingColumns && !boardState.columnsLocked ? (
                                             <div className="flex gap-1">
                                                 {!['arquivados','descartados'].includes(colId) && (
                                                     <>
-                                                        <button onClick={()=>moveColumn(colId, 'left')} className="hover:bg-black/10 rounded px-1">←</button>
-                                                        <button onClick={()=>moveColumn(colId, 'right')} className="hover:bg-black/10 rounded px-1">→</button>
+                                                        <button onClick={()=>moveColumn(colId, 'left')} aria-label="Mover coluna para a esquerda" title="Reordenar coluna para a esquerda" className="hover:bg-black/10 rounded min-w-[44px] min-h-[44px]">←</button>
+                                                        <button onClick={()=>moveColumn(colId, 'right')} aria-label="Mover coluna para a direita" title="Reordenar coluna para a direita" className="hover:bg-black/10 rounded min-w-[44px] min-h-[44px]">→</button>
                                                         <button onClick={()=>changeColumnColor(colId)} className="hover:bg-black/10 rounded px-1">🎨</button>
                                                     </>
                                                 )}
@@ -1561,33 +1605,18 @@
                                             </div>
                                         )}
                                     </div>
-                                    
+
                                     <div className="p-2 overflow-y-auto flex-grow space-y-2 custom-scrollbar">
-                                        {colCards.map((c, idx) => (
-                                            <div key={c.id} onDragOver={(e) => handleCardDragOver(e, c.id, idx, colId)}>
-                                                {/* LINE INDICATOR */}
-                                                {dropTarget && dropTarget.columnId === colId && dropTarget.index === idx && (
-                                                    <div className="h-1 bg-blue-500 rounded my-1 animate-pulse" />
-                                                )}
-                                                <Card card={c} compact={compactCards} disablePulsing={disablePulsing} 
-                                                      onDragStart={handleDragStart} onFileDrop={handleFileDrop} 
-                                                      onClick={()=>{setEditingCardId(c.id); setShowAddCard(true);}} />
-                                                
-                                                {/* Handle last item indicator */}
-                                                {dropTarget && dropTarget.columnId === colId && dropTarget.index === idx + 1 && idx === colCards.length - 1 && (
-                                                    <div className="h-1 bg-blue-500 rounded my-1 animate-pulse" />
-                                                )}
-                                            </div>
+                                        {colCards.map(c => (
+                                            <Card key={c.id} card={c} compact={compactCards}
+                                                onDragStart={handleDragStart} onFileDrop={handleFileDrop}
+                                                onClick={()=>{setEditingCardId(c.id); setShowAddCard(true);}} />
                                         ))}
-                                        {/* If list is empty, show indicator here if dragging over column */}
-                                        {colCards.length === 0 && dropTarget && dropTarget.columnId === colId && (
-                                            <div className="h-1 bg-blue-500 rounded my-1 animate-pulse" />
-                                        )}
-                                        
-                                        <button onClick={()=>{setUiState(s=>({...s, newClient:{...s.newClient, columnId: colId}})); setEditingCardId(null); setShowAddCard(true);}} className="w-full py-2 border-2 border-dashed border-gray-300 text-gray-500 rounded hover:bg-white hover:border-purple-400 transition-colors">+ Novo</button>
+
+                                        <button onClick={()=>{setUiState(s=>({...s, newClient:{...s.newClient, columnId: colId}})); setEditingCardId(null); setShowAddCard(true);}} className="w-full py-2 border-2 border-dashed border-gray-300 text-gray-500 rounded hover:bg-white hover:border-teal-400 transition-colors">+ Novo</button>
                                     </div>
-                                    
-                                    <div onMouseDown={e => { resizingRef.current = { isResizing: true, colId: colId, startX: e.clientX, startW: width }; e.preventDefault(); }}
+
+                                    <div onMouseDown={e => { resizingRef.current = { isResizing: true, colId: colId, startX: e.clientX, startW: width, baseBoard: localRef.current.board }; e.preventDefault(); }}
                                          className="absolute top-0 right-0 w-4 h-full cursor-col-resize z-10 hover:bg-blue-500/20" style={{right: -2}} />
                                 </div>
                             );
@@ -1653,16 +1682,23 @@
 
                 {showAddCard && (
                     <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-2 sm:p-4">
-                        <div className="bg-white rounded-xl shadow-2xl w-full p-3 sm:p-4 md:p-6 max-h-[90vh] overflow-y-auto" style={{ maxWidth: 'min(700px, calc(100vw - 1rem))' }}>
-                            <div className="flex justify-between mb-4"><h2 className="text-2xl font-bold">{editingCardId ? 'Editar' : 'Novo'} Card</h2><button onClick={()=>setShowAddCard(false)}>✕</button></div>
-                            <CardForm 
+                        <div role="dialog" aria-modal="true" aria-labelledby="card-form-title" className="bg-white rounded-xl shadow-2xl w-full p-3 sm:p-4 md:p-6 max-h-[90vh] overflow-y-auto" style={{ maxWidth: 'min(700px, calc(100vw - 1rem))' }}>
+                            <div className="flex justify-between mb-4"><h2 id="card-form-title" className="text-2xl font-bold">{editingCardId ? 'Editar cartão' : 'Novo cartão'}</h2><button aria-label="Fechar edição do cartão" onClick={()=>setShowAddCard(false)}>✕</button></div>
+                            <CardForm
+                                columns={getColumns()}
                                 initialData={editingCardId ? clients.find(c=>c.id===editingCardId) : uiState.newClient}
                                 categories={boardState.categories} teamMembers={boardState.teamMembers} activityOptions={boardState.activityOptions} durationOptions={boardState.durationOptions}
                                 onManageCategories={()=>setShowManageCategories(true)}
                                 onManageMembers={()=>setShowManageMembers(true)}
-                                onSave={(data) => {
+                                onSave={(data, baseData) => {
                                     const nowIso = new Date().toISOString();
-                                    const newData = { ...data, lastUpdated: nowIso };
+                                    let newData = { ...data, lastUpdated: nowIso };
+                                    if (editingCardId) {
+                                        const current = localRef.current.clients.find(c=>c.id===editingCardId);
+                                        if (!current) { notify('Este cartão foi excluído em outra sessão. Feche o formulário e confira o quadro.', 'error'); return; }
+                                        try { newData = KanbanSync.merge(baseData, newData, current, 'cartão'); }
+                                        catch(error) { notify(error.message, 'error'); return; }
+                                    }
                                     if(editingCardId) {
                                         const oldCard = clients.find(c => c.id === editingCardId) || {};
                                         const trackedFields = ['name','email','phone','category','assignedTo','address','activity','deadlineDate','deadlineTime','duration','rating','link','columnId','value'];
@@ -1738,7 +1774,7 @@
                         </div>
                     </div>
                 )}
-                
+
                 {showAddCategory && <SimpleModal title="Nova Categoria" onClose={()=>setShowAddCategory(false)} onSave={v => triggerSave({ board: {...boardState, categories: [...boardState.categories, v]} })} />}
                 {showManageCategories && <ManageItemsModal title="Gerenciar Categorias" items={boardState.categories} onClose={()=>setShowManageCategories(false)} onSave={(items) => triggerSave({ board: {...boardState, categories: items} })} />}
                 {showManageMembers && <ManageItemsModal title="Gerenciar Responsáveis" items={boardState.teamMembers} onClose={()=>setShowManageMembers(false)} onSave={(items) => triggerSave({ board: {...boardState, teamMembers: items} })} />}
@@ -1800,13 +1836,13 @@
                           <h3 className="text-xl font-bold">{title}</h3>
                           <button onClick={onClose} className="text-gray-500 hover:text-gray-700 text-2xl">×</button>
                       </div>
-                      
+
                       {/* Adicionar novo item */}
                       <div className="mb-4 flex gap-2">
-                          <input 
-                              className="flex-1 border p-2 rounded" 
-                              placeholder="Novo item..." 
-                              value={newItem} 
+                          <input
+                              className="flex-1 border p-2 rounded"
+                              placeholder="Novo item..."
+                              value={newItem}
                               onChange={e=>setNewItem(e.target.value)}
                               onKeyPress={e=>{if(e.key==='Enter') handleAdd();}}
                           />
@@ -1822,9 +1858,9 @@
                                   <div key={index} className="flex items-center gap-2 p-2 border rounded hover:bg-gray-50">
                                       {editingIndex === index ? (
                                           <>
-                                              <input 
-                                                  className="flex-1 border p-1 rounded" 
-                                                  value={editingValue} 
+                                              <input
+                                                  className="flex-1 border p-1 rounded"
+                                                  value={editingValue}
                                                   onChange={e=>setEditingValue(e.target.value)}
                                                   onKeyPress={e=>{if(e.key==='Enter') handleSaveEdit(); if(e.key==='Escape') {setEditingIndex(null); setEditingValue('');}}}
                                                   autoFocus
@@ -1862,13 +1898,13 @@
                           <h2 className="text-2xl font-bold text-gray-800">📖 Guia: Configurar Google Calendar (domínio)</h2>
                           <button onClick={onClose} className="text-gray-500 hover:text-gray-700 text-3xl leading-none">×</button>
                       </div>
-                      
+
                       <div className="p-6 space-y-6">
                           {/* Introdução */}
                           <div className="bg-blue-50 border-l-4 border-blue-500 p-4 rounded">
                               <h3 className="font-bold text-lg mb-2 text-blue-800">✨ É 100% GRATUITO!</h3>
                               <p className="text-blue-700">
-                                  A API do Google Calendar oferece <strong>1.000.000 de requisições por dia gratuitamente</strong>, 
+                                  A API do Google Calendar oferece <strong>1.000.000 de requisições por dia gratuitamente</strong>,
                                   mais que suficiente para uso pessoal e de pequenas equipes.
                               </p>
                           </div>
@@ -2034,18 +2070,19 @@
           return recognition;
       }
 
-      function CardForm({ initialData, categories, teamMembers, activityOptions, durationOptions, onSave, onDelete, onManageCategories = () => {}, onManageMembers = () => {} }) {
+      function CardForm({ initialData, columns = [], categories, teamMembers, activityOptions, durationOptions, onSave, onDelete, onManageCategories = () => {}, onManageMembers = () => {} }) {
           const normalizeInitialData = (d) => {
               const v = Number(d?.value || 0) || 0;
               const valueKind = d?.valueKind || (v < 0 ? 'despesa' : 'receita');
               return { ...(d || {}), value: v, valueKind };
           };
+          const originalData = useRef(initialData);
           const [formData, setFormData] = useState(() => normalizeInitialData(initialData));
           const [note, setNote] = useState('');
           const recognitionRefs = useRef({});
           const pressTimers = useRef({});
           const h = (f,v) => setFormData(p => ({...p, [f]: v}));
-          
+
           // Função para criar handlers de press and hold para um campo
           const createVoiceHandlers = (fieldName, updateFn) => {
               if (!('webkitSpeechRecognition' in window) && !('SpeechRecognition' in window)) {
@@ -2087,14 +2124,14 @@
                       clearTimeout(pressTimers.current[fieldName]);
                       delete pressTimers.current[fieldName];
                   }
-                  
+
                   // Para o reconhecimento se estiver ativo
                   try {
                       if (recognitionRefs.current[fieldName]) {
                           recognitionRefs.current[fieldName].stop();
                       }
                   } catch (err) {}
-                  
+
                   // Restaura estilo visual
                   if (e.target) {
                       e.target.style.borderColor = '';
@@ -2140,72 +2177,73 @@
                   }
                   const abs = Math.abs(Number(formData.value || 0) || 0);
                   const signedValue = (formData.valueKind === 'despesa') ? -abs : abs;
-                  onSave({ ...formData, value: signedValue });
+                  onSave({ ...formData, value: signedValue }, originalData.current);
               }}>
+                  <label className="field-label">Coluna<select className="w-full border p-2 rounded mb-4" value={formData.columnId || ''} onChange={e=>h('columnId',e.target.value)} required><option value="" disabled>Escolha a coluna</option>{columns.map(col=><option key={col.id} value={col.id}>{col.title}</option>)}</select></label>
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-3 sm:gap-4 mb-4" style={{ minWidth: 0 }}>
                       <div className="col-span-1 md:col-span-2" style={{ minWidth: 0 }}>
                           <label className="text-xs font-bold text-gray-500">🪪 NOME</label>
-                          <input 
-                              className="w-full border-2 border-blue-500 p-2 rounded" 
-                              value={formData.name} 
+                          <input
+                              className="w-full border border-gray-300 p-2 rounded"
+                              aria-label="Nome" value={formData.name}
                               onChange={e=>h('name',e.target.value)}
                               {...(nameHandlers || {})}
-                              required 
+                              required
                               style={{ minWidth: 0 }}
                           />
                       </div>
-                      <div style={{ minWidth: 0 }}><label className="text-xs font-bold text-gray-500">📧 EMAIL</label><input className="w-full border-2 border-blue-500 p-2 rounded" value={formData.email} onChange={e=>h('email',e.target.value)} {...(emailHandlers || {})} style={{ minWidth: 0 }} /></div>
-                      <div style={{ minWidth: 0 }}><label className="text-xs font-bold text-gray-500">📞 TELEFONE</label><input className="w-full border-2 border-blue-500 p-2 rounded" value={formData.phone} onChange={e=>h('phone',e.target.value)} {...(phoneHandlers || {})} style={{ minWidth: 0 }} /></div>
+                      <div style={{ minWidth: 0 }}><label className="text-xs font-bold text-gray-500">📧 EMAIL</label><input className="w-full border-2 border-blue-500 p-2 rounded" aria-label="Email" value={formData.email} onChange={e=>h('email',e.target.value)} {...(emailHandlers || {})} style={{ minWidth: 0 }} /></div>
+                      <div style={{ minWidth: 0 }}><label className="text-xs font-bold text-gray-500">📞 TELEFONE</label><input className="w-full border-2 border-blue-500 p-2 rounded" aria-label="Telefone" value={formData.phone} onChange={e=>h('phone',e.target.value)} {...(phoneHandlers || {})} style={{ minWidth: 0 }} /></div>
                       <div style={{ minWidth: 0 }}>
                           <div className="flex items-center justify-between">
                               <label className="text-xs font-bold text-gray-500">🔽 CATEGORIA</label>
                               <button type="button" onClick={onManageCategories} className="text-[10px] text-blue-600 hover:underline">Gerenciar</button>
                           </div>
-                          <select className="w-full border p-2 rounded" value={formData.category} onChange={e=>h('category',e.target.value)} style={{ minWidth: 0 }}><option value="">-</option>{categories.map(c=><option key={c} value={c}>{c}</option>)}</select>
+                          <select className="w-full border p-2 rounded" aria-label="Categoria" value={formData.category} onChange={e=>h('category',e.target.value)} style={{ minWidth: 0 }}><option value="">-</option>{categories.map(c=><option key={c} value={c}>{c}</option>)}</select>
                       </div>
                       <div style={{ minWidth: 0 }}>
                           <div className="flex items-center justify-between">
                               <label className="text-xs font-bold text-gray-500">👤 RESPONSÁVEL</label>
                               <button type="button" onClick={onManageMembers} className="text-[10px] text-blue-600 hover:underline">Gerenciar</button>
                           </div>
-                          <select className="w-full border p-2 rounded" value={formData.assignedTo} onChange={e=>h('assignedTo',e.target.value)} style={{ minWidth: 0 }}><option value="">-</option>{teamMembers.map(m=><option key={m} value={m}>{m}</option>)}</select>
+                          <select className="w-full border p-2 rounded" aria-label="Responsável" value={formData.assignedTo} onChange={e=>h('assignedTo',e.target.value)} style={{ minWidth: 0 }}><option value="">-</option>{teamMembers.map(m=><option key={m} value={m}>{m}</option>)}</select>
                       </div>
-                      
-                      <div className="col-span-1 md:col-span-2" style={{ minWidth: 0 }}><label className="text-xs font-bold text-gray-500">📍 ENDEREÇO</label><input className="w-full border-2 border-blue-500 p-2 rounded" value={formData.address} onChange={e=>h('address',e.target.value)} {...(addressHandlers || {})} style={{ minWidth: 0 }} /></div>
-                      
+
+                      <div className="col-span-1 md:col-span-2" style={{ minWidth: 0 }}><label className="text-xs font-bold text-gray-500">📍 ENDEREÇO</label><input className="w-full border-2 border-blue-500 p-2 rounded" aria-label="Endereço" value={formData.address} onChange={e=>h('address',e.target.value)} {...(addressHandlers || {})} style={{ minWidth: 0 }} /></div>
+
                       <div style={{ minWidth: 0 }}>
                           <label className="text-xs font-bold text-gray-500 text-center w-full block">ATIVIDADE</label>
                           <div className="flex gap-2 mt-1 justify-center text-center">
-                              <button 
+                              <button
                                   type="button"
                                   onClick={() => h('activity', formData.activity === 'Interna' ? '' : 'Interna')}
                                   className={`flex-1 px-3 py-2 rounded border-2 transition-all text-sm font-medium ${
-                                      formData.activity === 'Interna' 
-                                          ? 'text-white shadow-md' 
+                                      formData.activity === 'Interna'
+                                          ? 'text-white shadow-md'
                                           : 'bg-white text-gray-700 border-gray-300 hover:border-pink-400 hover:bg-pink-50'
                                   }`}
                                   style={formData.activity === 'Interna' ? { backgroundColor: '#ec4899', borderColor: '#db2777' } : {}}
                               >
                                   🏠 Interna
                               </button>
-                              <button 
+                              <button
                                   type="button"
                                   onClick={() => h('activity', formData.activity === 'Externa' ? '' : 'Externa')}
                                   className={`flex-1 px-3 py-2 rounded border-2 transition-all text-sm font-medium ${
-                                      formData.activity === 'Externa' 
-                                          ? 'text-white shadow-md' 
+                                      formData.activity === 'Externa'
+                                          ? 'text-white shadow-md'
                                           : 'bg-white text-gray-700 border-gray-300 hover:border-pink-400 hover:bg-pink-50'
                                   }`}
                                   style={formData.activity === 'Externa' ? { backgroundColor: '#ec4899', borderColor: '#db2777' } : {}}
                               >
                                   🚗 Externa
                               </button>
-                              <button 
+                              <button
                                   type="button"
                                   onClick={() => h('activity', formData.activity === 'Digital' ? '' : 'Digital')}
                                   className={`flex-1 px-3 py-2 rounded border-2 transition-all text-sm font-medium ${
-                                      formData.activity === 'Digital' 
-                                          ? 'text-white shadow-md' 
+                                      formData.activity === 'Digital'
+                                          ? 'text-white shadow-md'
                                           : 'bg-white text-gray-700 border-gray-300 hover:border-pink-400 hover:bg-pink-50'
                                   }`}
                                   style={formData.activity === 'Digital' ? { backgroundColor: '#ec4899', borderColor: '#db2777' } : {}}
@@ -2235,9 +2273,9 @@
                                                   ? 'text-white shadow-md'
                                                   : 'bg-white text-gray-700 border-gray-300'
                                           }`}
-                                          style={formData.duration === d ? { 
-                                              backgroundColor: selectedColor, 
-                                              borderColor: selectedColor 
+                                          style={formData.duration === d ? {
+                                              backgroundColor: selectedColor,
+                                              borderColor: selectedColor
                                           } : {}}
                                       >
                                           {d}
@@ -2246,11 +2284,11 @@
                               })}
                           </div>
                       </div>
-                      
-                      <div style={{ minWidth: 0 }}><label className="text-xs font-bold text-gray-500">📅 PRAZO DATA</label><input type="date" className="w-full border p-2 rounded" value={formData.deadlineDate} onChange={e=>h('deadlineDate',e.target.value)} style={{ minWidth: 0 }} /></div>
-                      <div style={{ minWidth: 0 }}><label className="text-xs font-bold text-gray-500">⏱️ PRAZO HORA</label><input type="time" className="w-full border p-2 rounded" value={formData.deadlineTime} onChange={e=>h('deadlineTime',e.target.value)} style={{ minWidth: 0 }} /></div>
-                      
-                      <div style={{ minWidth: 0 }}><label className="text-xs font-bold text-gray-500">🔗 LINK</label><input className="w-full border-2 border-blue-500 p-2 rounded" value={formData.link} onChange={e=>h('link',e.target.value)} {...(linkHandlers || {})} style={{ minWidth: 0 }} /></div>
+
+                      <div style={{ minWidth: 0 }}><label className="text-xs font-bold text-gray-500">📅 PRAZO DATA</label><input type="date" className="w-full border p-2 rounded" aria-label="Data do prazo" value={formData.deadlineDate} onChange={e=>h('deadlineDate',e.target.value)} style={{ minWidth: 0 }} /></div>
+                      <div style={{ minWidth: 0 }}><label className="text-xs font-bold text-gray-500">⏱️ PRAZO HORA</label><input type="time" className="w-full border p-2 rounded" aria-label="Horário do prazo" value={formData.deadlineTime} onChange={e=>h('deadlineTime',e.target.value)} style={{ minWidth: 0 }} /></div>
+
+                      <div style={{ minWidth: 0 }}><label className="text-xs font-bold text-gray-500">🔗 LINK</label><input className="w-full border-2 border-blue-500 p-2 rounded" aria-label="Link do cartão" value={formData.link} onChange={e=>h('link',e.target.value)} {...(linkHandlers || {})} style={{ minWidth: 0 }} /></div>
                       <div style={{ minWidth: 0 }}>
                         <label className="text-xs font-bold text-gray-500">💲VALOR</label>
                         <div className="flex gap-2 items-center">
@@ -2346,7 +2384,7 @@
                      <div className="flex gap-2" style={{ minWidth: 0 }}>
                        <input
                          className="flex-grow border-2 border-blue-500 p-1 rounded min-w-0"
-                         value={note}
+                         aria-label="Nova anotação" value={note}
                          onChange={e=>setNote(e.target.value)}
                          {...(noteHandlers || {})}
                          style={{ minWidth: 0 }}
@@ -2367,122 +2405,50 @@
                      </div>
                   <div className="flex justify-between border-t pt-4">
                       {initialData.id && <button type="button" onClick={onDelete} className="text-red-500 font-bold">Excluir</button>}
-                      <button className="px-6 py-2 bg-purple-600 text-white font-bold rounded shadow ml-auto">Salvar</button>
+                      <button className="px-6 py-2 bg-teal-600 text-white font-bold rounded shadow ml-auto">Salvar</button>
                   </div>
               </form>
           );
       }
 
-      function Card({ card, compact, disablePulsing, onDragStart, onFileDrop, onClick }) {
-          const [hover, setHover] = useState(false);
-          const showDetails = !compact || hover;
-          
-          // Logic for borders & inactivity
-          const now = new Date();
+      function Card({ card, compact, onDragStart, onFileDrop, onClick }) {
+          const showDetails = !compact;
+
           const lastUpdated = new Date(card.lastUpdated || card.createdAt);
-          const diffTime = Math.abs(now - lastUpdated);
-          const diffDays = Math.ceil(diffTime / (1000 * 60 * 60 * 24)); 
-          const isInactive = diffDays > 7;
-          const isRecent = diffTime < (48 * 60 * 60 * 1000);
-
-          const getTailwindColor = (colorName) => {
-            switch (colorName) {
-                case 'green-500': return 'rgb(34, 197, 94)';
-                case 'yellow-500': return 'rgb(234, 179, 8)';
-                case 'blue-500': return 'rgb(59, 130, 246)';
-                case 'black': return 'rgb(0, 0, 0)';
-                case 'red-400': return 'rgb(248, 113, 113)';
-                default: return 'transparent';
-            }
-          };
-
-          let leftBorderColor = 'transparent';
-          // CORREÇÃO: Ordem de prioridade. Duração > Inativo.
-          if (card.duration === 'Minutos') leftBorderColor = getTailwindColor('green-500');
-          else if (card.duration === 'Horas') leftBorderColor = getTailwindColor('yellow-500');
-          else if (card.duration === 'Dia') leftBorderColor = getTailwindColor('blue-500');
-          else if (card.duration === 'Dias') leftBorderColor = getTailwindColor('black');
-          else if (isInactive) leftBorderColor = getTailwindColor('red-400');
-
-          // Right border (Aging)
-          const createdAtDate = new Date(card.createdAt);
-          const timeSinceCreation = now - createdAtDate.getTime();
-          const maxAgeMs = 168 * 60 * 60 * 1000; // 7 dias
-
-          let rightBorderColor = 'transparent';
-          if (timeSinceCreation < maxAgeMs) {
-            const factor = timeSinceCreation / maxAgeMs;
-            // Interpolate Pink (#ff86a5) to Purple (#260038)
-            const startR = 255, startG = 134, startB = 165; 
-            const endR = 38, endG = 0, endB = 56;
-            const cR = Math.round(startR + (endR - startR) * factor);
-            const cG = Math.round(startG + (endG - startG) * factor);
-            const cB = Math.round(startB + (endB - startB) * factor);
-            rightBorderColor = `rgb(${cR}, ${cG}, ${cB})`;
-          }
-
-          const customBoxShadow = [
-            leftBorderColor !== 'transparent' ? `inset 4px 0 0 0 ${leftBorderColor}` : '',
-            rightBorderColor !== 'transparent' ? `inset -4px 0 0 0 ${rightBorderColor}` : '',
-          ].filter(Boolean).join(', ');
-
-          // Pulsing
-          let pulseDuration = '0s';
-          let pulsingGreenColor = '#e4fac9';
-          if (isRecent && card.isPulsing !== false && !disablePulsing) {
-               const normalizedTime = (Date.now() - new Date(card.lastUpdated).getTime()) / (48 * 60 * 60 * 1000);
-               pulseDuration = `${0.5 + (normalizedTime * 1.5)}s`;
-               // Green to Lilac interpolation logic...
-               const startR = 184, startG = 238, startB = 184; 
-               const endR = 221, endG = 190, endB = 221;
-               const cR = Math.round(startR + (endR - startR) * normalizedTime);
-               const cG = Math.round(startG + (endG - startG) * normalizedTime);
-               const cB = Math.round(startB + (endB - startB) * normalizedTime);
-               pulsingGreenColor = `rgb(${cR}, ${cG}, ${cB})`;
-          }
-          
-          // CORREÇÃO: Opacidade baseada em rating
-          const cardOpacity = card.rating === 0 ? 0.6 : (0.5 + (card.rating / 10)); 
-
+          const diffDays = Math.floor((Date.now() - lastUpdated.getTime()) / 86400000);
+          const isInactive = Number.isFinite(diffDays) && diffDays > 7;
           return (
-              <div draggable onDragStart={e => onDragStart(e, card.id)} onClick={onClick} 
-                   onMouseEnter={()=>setHover(true)} onMouseLeave={()=>setHover(false)}
+              <div data-card-id={card.id} role="button" tabIndex={0} aria-label={`Abrir cartão: ${card.name}`} draggable onDragStart={e => onDragStart(e, card.id)} onClick={onClick}
+                    onKeyDown={e=>{if(e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')){e.preventDefault();onClick();}}}
                    onDragOver={e=>e.preventDefault()} onDrop={e=>onFileDrop(e, card.id)}
-                   className={`bg-white p-3 rounded shadow-sm border border-gray-200 cursor-pointer hover:shadow-md transition-all ${isRecent && !disablePulsing ? 'pulsing-green' : ''}`}
-                   style={{ 
-                       opacity: cardOpacity,
-                       boxShadow: customBoxShadow,
-                       '--card-bg-color': (card.notes && card.notes.length > 0) ? '#FFFACD' : 'white',
-                       '--pulse-green-color': pulsingGreenColor,
-                       backgroundColor: (card.notes && card.notes.length > 0) ? '#FFFACD' : 'white',
-                       animationDuration: pulseDuration
-                   }}
+                   className="task-card bg-white p-3 rounded border border-gray-200 cursor-pointer"
                    title={(card.notes || []).map(n => n.text).join('\n')}>
-                  
-                  <div className="flex justify-between items-start mb-1">
-                      <div className="font-bold text-gray-800 text-sm leading-tight flex flex-wrap items-center gap-0.5">
+
+                   <div className="flex flex-col items-start gap-1 mb-1">
+                       <div className="font-bold text-gray-800 text-sm leading-snug min-w-0 break-words flex flex-wrap items-center gap-0.5">
                           {/* Emoji Activities */}
                           {card.activity === 'Interna' && <span title="Atividade: Interna">🏠</span>}
                           {card.activity === 'Externa' && <span title="Atividade: Externa">🚗</span>}
                           {card.activity === 'Digital' && <span title="Atividade: Digital">📱</span>}
-                          
+
                           {/* Emoji Categories (only if not activity) */}
                           {!card.activity && card.category === 'Cerimonialista' && <span title="Categoria: Cerimonialista">💐</span>}
                           {!card.activity && card.category === 'Hotel' && <span title="Categoria: Hotel">🏨</span>}
                           {!card.activity && card.category === 'Teatro' && <span title="Categoria: Teatro">🎭</span>}
                           {!card.activity && card.category === 'Eventos' && <span title="Categoria: Eventos">🍾</span>}
-                          {!card.activity && card.category === 'Corporativo' && <span title="Categoria: Corporativo">👔</span>}    
+                          {!card.activity && card.category === 'Corporativo' && <span title="Categoria: Corporativo">👔</span>}
                           {!card.activity && card.category === 'Setor Público' && <span title="Categoria: Setor Público">🏛️</span>}
                           {!card.activity && card.category === 'Serviço Social' && <span title="Categoria: Serviço Social">🌎</span>}
 
                           {/* Name */}
-                          <span>{card.name}</span>
-                          
+                          <span className="min-w-0 break-words">{card.name}</span>
+
                           {/* Star after name */}
-                          {card.rating === 5 && <span className="ml-1" title="Classificação: 5 estrelas">⭐</span>}
+                          {Number.isFinite(card.rating) && card.rating > 0 && <span className="ml-1 text-xs font-normal text-gray-600 whitespace-nowrap" aria-label={`Avaliação: ${card.rating} de 5`}>★ {card.rating}/5</span>}
                       </div>
                       {card.deadlineDate && (
-                          <div className="text-[10px] font-mono text-red-600 bg-transparent px-1 rounded ml-1 whitespace-nowrap">
+                          <div className={`card-deadline text-xs rounded shrink-0 ${new Date(`${card.deadlineDate}T${card.deadlineTime || '23:59'}:00`).getTime() < Date.now() ? 'deadline-overdue' : ''}`}>
+                              <span>{new Date(`${card.deadlineDate}T${card.deadlineTime || '23:59'}:00`).getTime() < Date.now() ? 'Atrasado · ' : 'Prazo · '}</span>
                               {(() => {
                                 const [y, mo, da] = (card.deadlineDate || '').split('-').map(Number);
                                 const [hh = 0, mm = 0] = (card.deadlineTime || '00:00').split(':').map((n) => parseInt(n, 10) || 0);
@@ -2507,19 +2473,24 @@
                       )}
                   </div>
 
+                  <div className="card-meta">
+                      {card.assignedTo && <span>Responsável: {card.assignedTo}</span>}
+                      {card.duration && <span>Duração: {card.duration}</span>}
+                      {!!card.notes?.length && <span>{card.notes.length} {card.notes.length === 1 ? 'anotação' : 'anotações'}</span>}
+                  </div>
                   {showDetails && (
                       <div className="mt-2 space-y-1">
                           <div className="text-xs text-gray-500 flex flex-wrap gap-1">
                               {card.email && <span title={card.email}>✉️</span>}
-                              {card.phone && <span title={card.phone} onClick={(e) => { e.stopPropagation(); window.open(`https://api.whatsapp.com/send?phone=${card.phone.replace(/\D/g, '')}`); }}>📞</span>}
-                              {card.address && <span title={card.address} onClick={(e) => { e.stopPropagation(); window.open(`https://maps.google.com/?q=${card.address}`); }}>📍</span>}
-                              {card.link && <span title={card.link} onClick={(e) => { e.stopPropagation(); window.open(card.link); }}>🔗</span>}
+                              {card.phone && <button type="button" aria-label="Abrir WhatsApp" title={card.phone} onClick={(e) => { e.stopPropagation(); window.open(`https://api.whatsapp.com/send?phone=${card.phone.replace(/\D/g, '')}`, '_blank', 'noopener'); }}>📞</button>}
+                              {card.address && <button type="button" aria-label="Abrir endereço no mapa" title={card.address} onClick={(e) => { e.stopPropagation(); window.open(`https://maps.google.com/?q=${encodeURIComponent(card.address)}`, '_blank', 'noopener'); }}>📍</button>}
+                              {card.link && <button type="button" aria-label="Abrir link do cartão" title={card.link} onClick={(e) => { e.stopPropagation(); if (/^https?:\/\//i.test(card.link)) window.open(card.link, '_blank', 'noopener'); }}>🔗</button>}
                           </div>
                           {/* Removed Responsible and Rating from Card Body as requested */}
                           {/* {card.category && <div className="text-[10px] bg-gray-100 text-gray-600 px-2 py-0.5 rounded inline-block">{card.category}</div>} */}
                       </div>
                   )}
-                  {isInactive && !card.duration && <div className="mt-1 text-[10px] text-red-500 font-bold">Inativo por {diffDays} dias</div>}
+                  {showDetails && isInactive && <div className="card-meta">Sem atualização há {diffDays} dias</div>}
               </div>
           );
       }
@@ -2538,8 +2509,8 @@
         const daysInMonth = new Date(selectedDate.getFullYear(), selectedDate.getMonth() + 1, 0).getDate();
         const startDay = new Date(selectedDate.getFullYear(), selectedDate.getMonth(), 1).getDay();
         const days = Array(startDay).fill(null).concat([...Array(daysInMonth).keys()].map(i => i + 1));
-        
-        const filtered = clients.filter(c => 
+
+        const filtered = clients.filter(c =>
             (!filters.searchTerm || c.name.toLowerCase().includes(filters.searchTerm.toLowerCase())) &&
             (!filters.filterCategory || c.category === filters.filterCategory)
         );
@@ -2590,7 +2561,7 @@
                             const localDate = toLocalDate(c.deadlineDate);
                             return (
                             <div key={c.id} onClick={()=>setEditingCardId(c.id)} className="flex items-center gap-4 p-3 border rounded hover:bg-gray-50 cursor-pointer">
-                                <div className="w-20 text-center font-bold text-purple-600">{localDate ? localDate.toLocaleDateString('pt-BR') : c.deadlineDate}</div>
+                                <div className="w-20 text-center font-bold text-teal-600">{localDate ? localDate.toLocaleDateString('pt-BR') : c.deadlineDate}</div>
                                 <div className="flex-grow font-bold">{c.name}</div>
                                 <div className="text-sm text-gray-500">{c.category}</div>
                             </div>
