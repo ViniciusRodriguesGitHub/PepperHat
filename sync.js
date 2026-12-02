@@ -5,6 +5,30 @@
   const canonical = value => JSON.stringify(value, (_, item) => object(item)
     ? Object.fromEntries(Object.keys(item).sort().map(key => [key, item[key]])) : item);
   const equal = (a, b) => a === b || canonical(a) === canonical(b);
+  function isArchived(card) { return !!card.archivedAt || card.columnId === 'arquivados'; }
+  function isOverdue(card, now = Date.now()) {
+    const deadline = deadlineDate(card);
+    return !isArchived(card) && !!deadline && deadline.getTime() < now;
+  }
+  function archiveCard(card, now = new Date().toISOString()) {
+    if (isArchived(card)) return card;
+    return {...card, archivedAt:now, archivedFromColumnId:card.columnId, lastUpdated:now};
+  }
+  function restoreCard(card, board, now = new Date().toISOString()) {
+    const active = (board.columnOrder || []).filter(id=>id !== 'arquivados' && board.columns[id]);
+    const target = active.includes(card.columnId) ? card.columnId : active.includes(card.archivedFromColumnId) ? card.archivedFromColumnId : active[0];
+    if (!target) throw new Error('Crie uma coluna no quadro ativo antes de restaurar o cartão.');
+    return {...card, columnId:target, archivedAt:'', archivedFromColumnId:'', lastUpdated:now};
+  }
+  function preserveArchivedColumns(board, cards) {
+    if (!cards.some(card=>isArchived(card) && !board.columns[card.columnId])) return {board,clients:cards};
+    const next = {...board, columns:{...board.columns,arquivados:{id:'arquivados',title:'Arquivados',color:'#e8d6b2'}},columnOrder:[...new Set([...(board.columnOrder || []),'arquivados'])]};
+    return {board:next, clients:cards.map(card=>isArchived(card) && !board.columns[card.columnId] ? {...card,columnId:'arquivados',archivedFromColumnId:card.archivedFromColumnId || card.columnId} : card)};
+  }
+  function removeColumn(board, cards, id) {
+    const next = {...board,columns:Object.fromEntries(Object.entries(board.columns).filter(([key])=>key !== id)),columnOrder:board.columnOrder.filter(key=>key !== id)};
+    return preserveArchivedColumns(next,cards.filter(card=>card.columnId !== id || isArchived(card)));
+  }
   const contactFields = ['email','phone','address'];
   function resolveCard(card, customers = []) {
     const customer = card.customerId && customers.find(c => c.id === card.customerId);
@@ -71,7 +95,7 @@
       if (card.customerId !== undefined && typeof card.customerId !== 'string') fail('vínculo do cliente');
       if (card.customerId && !customerIds.has(card.customerId)) fail('cliente ausente no cartão ' + card.id);
       if (typeof card.name !== 'string' || typeof card.columnId !== 'string' || !Object.hasOwn(board.columns, card.columnId)) fail('nome ou coluna do cartão ' + card.id);
-      for (const field of ['email','phone','category','assignedTo','address','activity','deadlineDate','deadlineTime','duration','link','createdAt','lastUpdated','googleCalendarEventId','valueKind']) {
+      for (const field of ['email','phone','category','assignedTo','address','activity','deadlineDate','deadlineTime','duration','link','createdAt','lastUpdated','googleCalendarEventId','valueKind','archivedAt','archivedFromColumnId']) {
         if (card[field] !== undefined && typeof card[field] !== 'string') fail(field + ' no cartão ' + card.id);
       }
       if (card.rating !== undefined && (!Number.isInteger(card.rating) || card.rating < 0 || card.rating > 5)) fail('importância');
@@ -171,6 +195,14 @@
     }
     const removed = Object.keys(remote.board?.columns || {}).filter(id => !result.board?.columns?.[id]);
     if ((result.clients || []).some(card => removed.includes(card.columnId))) conflict('coluna com novos cartões');
+    const previousCards = new Map((remote.clients || []).map(card=>[card.id,card]));
+    if (result.board?.columns && (result.clients || []).some(card=>!Object.hasOwn(result.board.columns,card.columnId) && previousCards.get(card.id)?.columnId !== card.columnId)) conflict('coluna de destino indisponível');
+    const mergedCards = new Map((result.clients || []).map(card=>[card.id,card]));
+    for (const {base,desired} of changes) {
+      if (!Array.isArray(base.clients) || !Array.isArray(desired.clients)) continue;
+      const baseCards = new Map(base.clients.map(card=>[card.id,card]));
+      if (desired.clients.some(card=>card.archivedAt === '' && !isArchived(card) && isArchived(baseCards.get(card.id) || {}) && isArchived(mergedCards.get(card.id) || {}))) conflict('coluna de restauração indisponível');
+    }
     const customerIds = new Set((result.board?.customers || []).map(c => c.id));
     if ((result.clients || []).some(card => card.customerId && !customerIds.has(card.customerId))) conflict('cliente vinculado a cartões');
     return result;
@@ -219,6 +251,6 @@
     }
     discard() { clearTimeout(this.timer); this.items = []; this.error = null; this.onChange(this.items); }
   }
-  root.KanbanSync = { merge, apply, SaveQueue, deadlineDate, validateBackup, DraftJournal, resolveCard, linkCustomer, validateCustomer };
+  root.KanbanSync = { merge, apply, SaveQueue, deadlineDate, validateBackup, DraftJournal, resolveCard, linkCustomer, validateCustomer, isArchived, isOverdue, archiveCard, restoreCard, preserveArchivedColumns, removeColumn };
   if (typeof module !== 'undefined') module.exports = root.KanbanSync;
 })(typeof window === 'undefined' ? globalThis : window);

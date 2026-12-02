@@ -129,10 +129,27 @@ button,select,a,input,textarea { touch-action:manipulation; }
 .customer-link-control { margin-bottom:16px; padding:10px; background:#f1f7f8; border:1px solid var(--line); border-radius:6px; }
 .customer-link-control p { font-size:12px; line-height:1.5; color:var(--muted); margin:8px 0; }
 .customer-card-list { margin-top:18px; }
+.archive-drop-zone { display:flex; justify-content:space-between; align-items:center; gap:8px; padding:8px 10px; border:1px dashed #a47c3d; border-radius:7px; background:#faf1e1; color:#62471e; }
+.archive-drop-zone strong { font-size:12px; }
+.archive-drop-zone p { margin:2px 0 0; font-size:11px; line-height:1.4; }
+.archive-drop-zone button { flex-shrink:0; padding:5px 8px; background:#ead8b7; border:1px solid #c4a66f; font-size:11px; }
+.archive-drop-zone[data-drop-active="true"] { background:#e8cf9e; border:2px solid #896129; }
+.workspace.archive-workspace { background:#f5ead6!important; }
+.archive-workspace .board-rail>.board-column { background:#ebddc1!important; border-color:#c5af87; }
+.archive-heading { padding:5px 8px; color:#62471e; }
+.archive-heading h2 { margin:0; font-size:15px; font-weight:700; }
+.archive-heading p { margin:2px 0; font-size:11px; }
+.card-item { min-width:0; }
+.card-archive-actions { display:flex; flex-wrap:wrap; align-items:center; gap:3px; margin-top:2px; padding:2px 4px; border:1px solid #d2dde1; border-radius:4px; background:white; font-size:10px; }
+.card-archive-actions>span { color:#8a3b29; margin-right:auto; }
+.workspace .card-archive-actions button { min-height:24px; padding:2px 5px; border:1px solid #c7d4da; border-radius:4px; background:#eff4f6; font-size:10px; }
+.archive-workspace .card-archive-actions>span { color:#62471e; }
 .workspace input[readonly] { background:#edf2f4; color:#415963; }
 @media(max-width:767px) {
   .customer-directory { grid-template-columns:1fr; }
   .customer-editor { grid-template-columns:1fr; }
+  .archive-drop-zone { flex-wrap:wrap; }
+  .workspace-toolbar>div:first-child { flex-wrap:wrap; }
 }
 .card-date-group .card-group-label { color:#244957; }
 .card-date-group:nth-child(even) .card-group-label { color:#68502a; }

@@ -376,6 +376,9 @@
 
       // UI
       const [currentView, setCurrentView] = useState('kanban');
+        const [archiveDropActive,setArchiveDropActive] = useState(false);
+        const deadlineFocusRef = useRef(false);
+        const activeColumnIds = boardState.columnOrder.filter(id=>id !== 'arquivados' && boardState.columns[id]);
         const [showAdminMenu, setShowAdminMenu] = useState(false);
         const [showAddCard, setShowAddCard] = useState(false);
         const [editingCardId, setEditingCardId] = useState(null);
@@ -444,7 +447,7 @@
         const [scrollWidth, setScrollWidth] = useState(0);
 
         const getDefaultColumnId = () => {
-            return (boardState.columnOrder && boardState.columnOrder.length > 0) ? boardState.columnOrder[0] : '';
+            return activeColumnIds[0] || '';
         };
 
         const [uiState, setUiState] = useState({
@@ -601,11 +604,46 @@
         };
 
         // Actions
-        const handleDragStart = (e, id) => { setDraggedItem(id); e.dataTransfer.setData('text', id); };
+        const handleDragStart = (e, id) => { setDraggedItem(id); e.dataTransfer.effectAllowed='move'; e.dataTransfer.setData('text', id); };
+        const changeArchiveState = (id, restore = false) => {
+            const current = localRef.current.clients.find(card=>card.id === id);
+            if (!current || (!restore && KanbanSync.isArchived(current))) return false;
+            try {
+                const updated = restore ? KanbanSync.restoreCard(current,localRef.current.board) : KanbanSync.archiveCard(current);
+                const entry = {id:uid(),timestamp:new Date().toISOString(),kind:'card',action:restore ? 'restore' : 'archive',cardId:id,cardName:current.name};
+                const accepted = triggerSave({clients:localRef.current.clients.map(card=>card.id === id ? updated : card),logs:[...localRef.current.logs,entry]});
+                if (accepted) {setDraggedItem(null);setDropTarget(null);setArchiveDropActive(false);}
+                return accepted;
+            } catch(error) {notify(error.message,'error');return false;}
+        };
+        const dropToArchive = e => {
+            e.preventDefault();e.stopPropagation();setArchiveDropActive(false);
+            if (e.dataTransfer.files?.length) return;
+            const id = e.dataTransfer.getData('text');
+            if (id) changeArchiveState(id);
+        };
+        const updateOverdueCard = id => {
+            deadlineFocusRef.current = true;setEditingCardId(id);setShowAddCard(true);
+        };
+        const deleteCard = id => {
+            const base = localRef.current.clients.find(card=>card.id === id);
+            if (!base) return;
+            requestConfirmation('Excluir cartão',`Excluir "${base.name}"? Você poderá usar Desfazer logo após a exclusão.`,async()=>{
+                if (base.googleCalendarEventId && window.confirm('Excluir também do Google Calendar?')) await deleteCalendarEvent(base.googleCalendarEventId);
+                const current = localRef.current.clients.find(card=>card.id === id);
+                if (!current) return;
+                try {KanbanSync.merge(base,undefined,current,'cartão');} catch(error) {notify(error.message,'error');return;}
+                const entry={id:uid(),timestamp:new Date().toISOString(),kind:'card',action:'delete',cardId:id,cardName:current.name};
+                if (triggerSave({clients:localRef.current.clients.filter(card=>card.id !== id),logs:[...localRef.current.logs,entry]})) {
+                    setUndoStack({type:'card',data:current});setShowAddCard(false);
+                }
+            });
+        };
         const handleDrop = (e, targetCol) => {
             e.preventDefault();
             const id = e.dataTransfer.getData('text');
             if(!id) return;
+            if (currentView === 'archive') {changeArchiveState(id);return;}
             setDropTarget(null);
             const newClients = clients.map(c => {
                 if(c.id === id && c.columnId !== targetCol) {
@@ -620,7 +658,7 @@
                             { field: 'coluna', before: oldCol, after: newCol }
                         ]
                     });
-                    return { ...c, columnId: targetCol, lastUpdated: new Date().toISOString() };
+                    return { ...c, columnId: targetCol, archivedAt:'', archivedFromColumnId:'', lastUpdated: new Date().toISOString() };
                 }
                 return c;
             });
@@ -649,14 +687,8 @@
                 newColumnWidths[col.id] = 280;
             });
 
-            triggerSave({
-                board: {
-                    ...boardState,
-                    columns: newColumns,
-                    columnOrder: newColumnOrder,
-                    columnWidths: newColumnWidths
-                }
-            });
+            const next = KanbanSync.preserveArchivedColumns({...boardState,columns:newColumns,columnOrder:newColumnOrder,columnWidths:newColumnWidths},localRef.current.clients);
+            triggerSave(next);
             notify(`Template "${template.name}" aplicado com sucesso!`, 'success');
         };
 
@@ -820,7 +852,7 @@
             }
 
             clients.forEach(card => {
-                if (!card.deadlineDate || !card.deadlineTime) return;
+                if (KanbanSync.isArchived(card) || !card.deadlineDate || !card.deadlineTime) return;
 
                 try {
                     const deadlineDateTime = KanbanSync.deadlineDate(card);
@@ -957,7 +989,7 @@
         const lastSyncedSignatureRef = useRef(null);
 
         const computeClientsSignature = useCallback((list) => {
-            return JSON.stringify(list.map(c => ({
+            return JSON.stringify(list.filter(c=>!KanbanSync.isArchived(c)).map(c => ({
                 id: c.id,
                 lastUpdated: c.lastUpdated,
                 eventId: c.googleCalendarEventId,
@@ -1044,7 +1076,7 @@
                 return;
             }
             if (!googleCalendarAuth) return;
-            if (!clients.some(c => c.deadlineDate)) return;
+            if (!clients.some(c => c.deadlineDate && !KanbanSync.isArchived(c))) return;
             const currentSig = computeClientsSignature(clients);
             if (currentSig === lastSyncedSignatureRef.current) return;
             const t = setTimeout(() => {
@@ -1113,7 +1145,7 @@
             }
             setIsSyncingCalendar(true);
             try {
-                const cardsWithDeadline = clients.filter(c => c.deadlineDate);
+                const cardsWithDeadline = clients.filter(c => c.deadlineDate && !KanbanSync.isArchived(c));
                 if (cardsWithDeadline.length === 0) {
                     notify('Nenhum card com prazo encontrado para sincronizar', 'error');
                     setIsSyncingCalendar(false);
@@ -1389,7 +1421,8 @@
             const previousOverflow = document.body.style.overflow;
             document.body.style.overflow = 'hidden';
             const controls = () => Array.from(dialog.querySelectorAll('button,input,select,textarea,a[href]')).filter(el=>!el.disabled && el.getClientRects().length);
-            (dialog.querySelector('input[required]') || controls()[0])?.focus();
+            (deadlineFocusRef.current ? dialog.querySelector('[aria-label="Data do prazo"]') : dialog.querySelector('input[required]') || controls()[0])?.focus();
+            deadlineFocusRef.current = false;
             const handleKey = event => {
                 if (event.key === 'Escape') { event.preventDefault(); setShowAddCard(false); }
                 if (event.key !== 'Tab') return;
@@ -1401,10 +1434,29 @@
             dialog.addEventListener('keydown', handleKey);
             return () => { document.body.style.overflow = previousOverflow; dialog.removeEventListener('keydown', handleKey); if(previous?.isConnected) previous.focus(); };
         }, [showAddCard]);
+        useEffect(()=>{
+            if (!confirmation.isOpen) return;
+            const previous=document.activeElement;
+            const dialog=document.querySelector('[role="alertdialog"]');
+            if (!dialog) return;
+            const controls=()=>Array.from(dialog.querySelectorAll('button')).filter(button=>!button.disabled);
+            controls()[0]?.focus();
+            const handleKey=event=>{
+                if(event.key==='Escape'){event.preventDefault();setConfirmation(c=>({...c,isOpen:false}));}
+                if(event.key==='Tab'){
+                    const buttons=controls(),first=buttons[0],last=buttons.at(-1);
+                    if(event.shiftKey&&document.activeElement===first){event.preventDefault();last?.focus();}
+                    else if(!event.shiftKey&&document.activeElement===last){event.preventDefault();first?.focus();}
+                }
+            };
+            dialog.addEventListener('keydown',handleKey);
+            return ()=>{dialog.removeEventListener('keydown',handleKey);if(previous?.isConnected)previous.focus();};
+        },[confirmation.isOpen]);
 
         const cardsByColumn = useMemo(() => {
             const query = searchTerm.trim().toLowerCase();
             const visible = resolvedClients
+                                .filter(c => (currentView === 'archive') === KanbanSync.isArchived(c))
                                 .filter(c => !filterCategory || c.category === filterCategory)
                                 .filter(c => !filterMember || c.assignedTo === filterMember)
                                 .filter(c => !filterActivity || c.activity === filterActivity)
@@ -1428,25 +1480,26 @@
                 groups.get(card.columnId).push(card);
             }
             return groups;
-        }, [resolvedClients, filterCategory, filterMember, filterActivity, filterDuration, searchTerm]);
+        }, [resolvedClients, currentView, filterCategory, filterMember, filterActivity, filterDuration, searchTerm]);
 
         const columnTotals = useMemo(() => {
             const counts = new Map();
-            for (const card of clients) counts.set(card.columnId, (counts.get(card.columnId) || 0) + 1);
+            for (const card of clients.filter(c=>(currentView === 'archive') === KanbanSync.isArchived(c))) counts.set(card.columnId, (counts.get(card.columnId) || 0) + 1);
             return counts;
-        }, [clients]);
+        }, [clients,currentView]);
 
-        const getColumns = () => boardState.columnOrder.map(id => boardState.columns[id]).filter(Boolean);
+        const displayColumnIds = currentView === 'archive' ? boardState.columnOrder.filter(id=>boardState.columns[id] && (cardsByColumn.get(id)||[]).length) : activeColumnIds;
+        const getColumns = () => boardState.columnOrder.filter(id=>id !== 'arquivados' || KanbanSync.isArchived(clients.find(c=>c.id === editingCardId) || {})).map(id=>boardState.columns[id]).filter(Boolean);
         const approximateBytes = useMemo(() => new Blob([JSON.stringify({board:boardState,clients,logs})]).size, [boardState,clients,logs]);
 
         return (
-            <div className="workspace max-w-full mx-auto p-2 sm:p-4 md:p-8 bg-stone-50">
+            <div className={`workspace max-w-full mx-auto p-2 sm:p-4 md:p-8 bg-stone-50 ${currentView === 'archive' ? 'archive-workspace' : ''}`}>
                 {notification && <div className={`fixed top-4 right-4 p-4 rounded shadow-xl z-50 text-white ${notification.type==='error'?'bg-red-500':'bg-green-600'}`}>{notification.msg} {syncError && <button onClick={()=>leaveBoard(()=>onSwitchMode('private'))} className="ml-2 underline">Mudar Pessoal</button>}</div>}
 
                 {confirmation.isOpen && (
                     <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-[60]">
-                        <div className="bg-white p-6 rounded w-96">
-                            <h3 className="font-bold text-lg mb-2">{confirmation.title}</h3>
+                        <div role="alertdialog" aria-modal="true" aria-labelledby="confirmation-title" className="bg-white p-6 rounded w-96">
+                            <h3 id="confirmation-title" className="font-bold text-lg mb-2">{confirmation.title}</h3>
                             <p className="mb-4 text-gray-600">{confirmation.message}</p>
                             <div className="flex justify-end gap-2">
                                 <button onClick={()=>setConfirmation({...confirmation, isOpen: false})} className="px-4 py-2 bg-gray-200 rounded">Cancelar</button>
@@ -1569,16 +1622,26 @@
                 </div>
                 </header>
 
+                {(currentView === 'kanban' || currentView === 'archive') && <section className="archive-drop-zone" aria-label="Área para arquivar cartões" data-drop-active={archiveDropActive}
+                    onDragOver={e=>{if(draggedItem){e.preventDefault();e.dataTransfer.dropEffect='move';setArchiveDropActive(true);}}}
+                    onDragLeave={e=>{if(!e.currentTarget.contains(e.relatedTarget))setArchiveDropActive(false);}} onDrop={dropToArchive}>
+                    <div><strong>Arquivar cartões</strong><p>Arraste e solte cartões aqui para preservá-los em Arquivados. No celular, abra o cartão e toque em Arquivar.</p></div>
+                    <button type="button" onClick={()=>setCurrentView('archive')}>Abrir Arquivados ({clients.filter(KanbanSync.isArchived).length})</button>
+                </section>}
+                {currentView === 'archive' && <div className="archive-heading" role="status"><h2>Cartões arquivados</h2><p>Arquivo de consulta. Restaure um cartão para voltar ao quadro ativo.</p>
+                    {!displayColumnIds.length && <p>Nenhum cartão arquivado corresponde aos filtros atuais.</p>}
+                </div>}
+
         <div className={`workspace-toolbar flex flex-wrap gap-2 mb-4 items-center bg-white p-2 rounded shadow-sm shrink-0 ${showFilters ? 'filters-open' : ''}`}>
                     <div className="flex bg-gray-100 rounded p-1">
-                        {['kanban', 'calendar', 'list', 'customers', 'logs'].map(v => <button key={v} aria-pressed={currentView===v} onClick={()=>setCurrentView(v)} className={`px-3 py-1 rounded text-sm ${currentView===v ? 'bg-white shadow font-bold' : 'text-gray-500'}`}>{{kanban:'Quadro',calendar:'Calendário',list:'Lista',customers:'Clientes',logs:'Histórico'}[v]}</button>)}
+                        {['kanban', 'archive', 'calendar', 'list', 'customers', 'logs'].map(v => <button key={v} aria-pressed={currentView===v} onClick={()=>setCurrentView(v)} className={`px-3 py-1 rounded text-sm ${currentView===v ? 'bg-white shadow font-bold' : 'text-gray-500'}`}>{{kanban:'Quadro',archive:'Arquivados',calendar:'Calendário',list:'Lista',customers:'Clientes',logs:'Histórico'}[v]}</button>)}
                     </div>
                     <button className="filter-toggle" aria-expanded={showFilters} onClick={()=>setShowFilters(!showFilters)}>Filtros{[filterCategory,filterMember,filterActivity,filterDuration].filter(Boolean).length ? ` (${[filterCategory,filterMember,filterActivity,filterDuration].filter(Boolean).length})` : ''}</button>
                     <button onClick={()=>setCompactCards(!compactCards)} className="text-sm bg-gray-100 px-3 py-1 rounded hover:bg-gray-200">{compactCards ? 'Expandir' : 'Compactar'}</button>
                     <label className="text-xs">Agrupar por <select aria-label="Agrupamento dos cartões" value={cardGrouping} onChange={e=>{setCardGrouping(e.target.value);try{localStorage.setItem('kanban-card-grouping',e.target.value);}catch{}}}><option value="none">Sem agrupamento</option><option value="day">Dia do prazo</option><option value="week">Semana do prazo</option></select></label>
                     <div className="pulse-controls">
                         <button type="button" className="text-sm bg-gray-100 px-3 py-1 rounded" aria-pressed={pulseEnabled} aria-describedby="pulse-explanation" onClick={()=>{setPulseEnabled(!pulseEnabled);try{localStorage.setItem('kanban-card-pulse',pulseEnabled?'off':'on');}catch{}}}>{pulseEnabled ? 'Pausar pulso' : 'Ativar pulso'}</button>
-                        <span id="pulse-explanation" className="pulse-caption">{pulseEnabled ? `${resolvedClients.filter(c=>getCardSignals(c,Math.max(cardClock,Date.now())).isRecent).length} recentes · 48h` : 'Pulso pausado'}{pulseEnabled && <span className="pulse-reduced-note"> · movimento reduzido: sinal fixo</span>}</span>
+                        <span id="pulse-explanation" className="pulse-caption">{pulseEnabled ? `${resolvedClients.filter(c=>(currentView === 'archive') === KanbanSync.isArchived(c) && getCardSignals(c,Math.max(cardClock,Date.now())).isRecent).length} recentes · 48h` : 'Pulso pausado'}{pulseEnabled && <span className="pulse-reduced-note"> · movimento reduzido: sinal fixo</span>}</span>
                     </div>
                     {currentView === 'kanban' && <button className="organize-columns text-sm bg-gray-100 px-3 py-1 rounded" aria-pressed={editingColumns} onClick={()=>setEditingColumns(!editingColumns)}>{editingColumns ? 'Concluir organização' : 'Organizar colunas'}</button>}
 
@@ -1589,7 +1652,7 @@
                     <select aria-label="Filtrar por duração" value={filterDuration} onChange={(e) => setFilterDuration(e.target.value)} className="p-1 text-sm border rounded-md max-w-[120px]"><option value="">Duração</option>{boardState.durationOptions.map(d => <option key={d} value={d}>{d}</option>)}</select>
 
                     <input aria-label="Buscar cartões" type="search" placeholder="Buscar cartões…" value={searchTerm} onChange={e => setSearchTerm(e.target.value)} className="px-3 py-1 border rounded-md text-sm w-32" />
-{currentView === 'kanban' && boardState.columnOrder.length > 0 && (
+{(currentView === 'kanban' || currentView === 'archive') && displayColumnIds.length > 0 && (
                     <label className="column-navigation">
                         <span>Coluna</span>
                         <select className="min-h-[44px] min-w-0 flex-1 sm:flex-none border rounded px-3 bg-white" defaultValue=""
@@ -1603,7 +1666,7 @@
                                 e.target.value = '';
                             }}>
                             <option value="" disabled>Selecionar coluna</option>
-                            {boardState.columnOrder.map(id => boardState.columns[id] && (
+                            {displayColumnIds.map(id => boardState.columns[id] && (
                                 <option key={id} value={id}>{boardState.columns[id].title} ({columnTotals.get(id) || 0} cartões no total)</option>
                             ))}
                         </select>
@@ -1619,7 +1682,7 @@
                 )}
 
                 {/* KANBAN VIEW */}
-                {currentView === 'kanban' && (boardState.columnOrder || []).length === 0 ? (
+                {currentView === 'kanban' && activeColumnIds.length === 0 ? (
                     <div className="flex-grow flex items-center justify-center p-8">
                         <div className="bg-white rounded-xl shadow-xl p-8 max-w-4xl w-full">
                             <div className="text-center mb-8">
@@ -1678,9 +1741,9 @@
                             </div>
                         </div>
                     </div>
-                ) : currentView === 'kanban' ? (
-                    <div ref={bottomScrollRef} onDragEnd={()=>{setDraggedItem(null);setDropTarget(null);}} className="board-rail overflow-x-auto flex gap-2 custom-scrollbar" style={{ minWidth: 0, WebkitOverflowScrolling: 'touch' }}>
-                        {(boardState.columnOrder||[]).map(colId => {
+                ) : (currentView === 'kanban' || currentView === 'archive') ? (
+                    <div ref={bottomScrollRef} onDragEnd={()=>{setDraggedItem(null);setDropTarget(null);setArchiveDropActive(false);}} className="board-rail overflow-x-auto flex gap-2 custom-scrollbar" style={{ minWidth: 0, WebkitOverflowScrolling: 'touch' }}>
+                        {displayColumnIds.map(colId => {
                             const col = boardState.columns[colId];
                             if(!col) return null;
 
@@ -1696,7 +1759,7 @@
 
                                     <div className="column-heading font-bold text-gray-700 flex flex-wrap justify-between items-center border-b border-black/5">
                                         <span>{col.title} <span className="text-xs bg-white/50 px-1 rounded">{colCards.length}</span></span>
-                                        {editingColumns && !boardState.columnsLocked ? (
+                                        {currentView === 'kanban' && editingColumns && !boardState.columnsLocked ? (
                                             <div className="flex gap-1">
                                                 {!['arquivados','descartados'].includes(colId) && (
                                                     <>
@@ -1705,8 +1768,8 @@
                                                         <button onClick={()=>changeColumnColor(colId)} className="hover:bg-black/10 rounded px-1">🎨</button>
                                                     </>
                                                 )}
-                                                <button onClick={() => requestConfirmation('Excluir Coluna', `Tem certeza que deseja excluir a coluna "${col.title}"?`, () => {
-                                                    setUndoStack({ type: 'column', data: col, relatedClients: colCards });
+                                                <button onClick={() => requestConfirmation('Excluir Coluna', `Excluir a coluna "${col.title}" e seus cart?es ativos? Os cart?es arquivados ser?o preservados.`, () => {
+                                                    setUndoStack({ type: 'column', data: col, relatedClients: localRef.current.clients.filter(c=>c.columnId === colId && !KanbanSync.isArchived(c)) });
                                                     addLogEntry({
                                                         kind: 'column',
                                                         action: 'delete',
@@ -1716,7 +1779,7 @@
                                                             { field: 'cards_afetados', before: colCards.length, after: 0 }
                                                         ]
                                                     });
-                                                    triggerSave({ board: { ...boardState, columns: Object.fromEntries(Object.entries(boardState.columns).filter(([k])=>k!==colId)), columnOrder: boardState.columnOrder.filter(id=>id!==colId) }, clients: clients.filter(c => c.columnId !== colId) });
+                                                    triggerSave(KanbanSync.removeColumn(localRef.current.board,localRef.current.clients,colId));
                                                 })} className="text-xs hover:text-red-600">🗑</button>
                                             </div>
                                         ) : (
@@ -1737,10 +1800,11 @@
                                             {group.cards.map(c => (
                                             <Card key={c.id} card={c} compact={compactCards} pulseEnabled={pulseEnabled} now={Math.max(cardClock,Date.now())}
                                                 onDragStart={handleDragStart} onFileDrop={handleFileDrop}
+                                                onArchive={()=>changeArchiveState(c.id)} onRestore={()=>changeArchiveState(c.id,true)} onDelete={()=>deleteCard(c.id)} onUpdate={()=>updateOverdueCard(c.id)}
                                                 onClick={()=>{setEditingCardId(c.id); setShowAddCard(true);}} />
                                         ))}</div>))}
 
-                                        <button onClick={()=>{setUiState(s=>({...s, newClient:{...s.newClient, customerId:'', columnId: colId}})); setEditingCardId(null); setShowAddCard(true);}} className="w-full py-2 border-2 border-dashed border-gray-300 text-gray-500 rounded hover:bg-white hover:border-teal-400 transition-colors">+ Novo</button>
+                                        {currentView !== 'archive' && <button onClick={()=>{setUiState(s=>({...s, newClient:{...s.newClient, customerId:'', columnId: colId}})); setEditingCardId(null); setShowAddCard(true);}} className="w-full py-2 border-2 border-dashed border-gray-300 text-gray-500 rounded hover:bg-white hover:border-teal-400 transition-colors">+ Novo</button>}
                                     </div>
 
                                     <div onMouseDown={e => { resizingRef.current = { isResizing: true, colId: colId, startX: e.clientX, startW: width, baseBoard: localRef.current.board }; e.preventDefault(); }}
@@ -1753,7 +1817,7 @@
 
                 {(currentView === 'calendar' || currentView === 'list') && (
                     <div className="bg-white rounded-xl shadow p-6 h-full overflow-auto">
-                        <CalendarDisplay clients={resolvedClients} view={currentView} selectedDate={selectedDate} setSelectedDate={setSelectedDate} setEditingCardId={(id)=>{setEditingCardId(id); setShowAddCard(true);}} filters={{filterCategory, searchTerm}} />
+                        <CalendarDisplay clients={resolvedClients.filter(c=>!KanbanSync.isArchived(c))} view={currentView} selectedDate={selectedDate} setSelectedDate={setSelectedDate} setEditingCardId={(id)=>{setEditingCardId(id); setShowAddCard(true);}} filters={{filterCategory, searchTerm}} />
                     </div>
                 )}
                 {currentView === 'customers' && <CustomerDirectory customers={customers} cards={resolvedClients} columns={boardState.columns}
@@ -1815,27 +1879,32 @@
                 {showAddCard && (
                     <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-2 sm:p-4">
                         <div role="dialog" aria-modal="true" aria-labelledby="card-form-title" className="bg-white rounded-xl shadow-2xl w-full p-3 sm:p-4 md:p-6 max-h-[90vh] overflow-y-auto" style={{ maxWidth: 'min(700px, calc(100vw - 1rem))' }}>
-                            <div className="flex justify-between mb-4"><h2 id="card-form-title" className="text-2xl font-bold">{editingCardId ? 'Editar cartão' : 'Novo cartão'}</h2><button aria-label="Fechar edição do cartão" onClick={()=>setShowAddCard(false)}>✕</button></div>
+                            <div className="flex justify-between mb-4"><h2 id="card-form-title" className="text-2xl font-bold">{editingCardId ? (KanbanSync.isArchived(clients.find(c=>c.id === editingCardId) || {}) ? 'Editar cartão arquivado' : 'Editar cartão') : 'Novo cartão'}</h2><button aria-label="Fechar edição do cartão" onClick={()=>setShowAddCard(false)}>✕</button></div>
                             <CardForm
                                 columns={getColumns()} customers={customers} onSaveCustomer={saveCustomer}
                                 initialData={editingCardId ? clients.find(c=>c.id===editingCardId) : uiState.newClient}
                                 categories={boardState.categories} teamMembers={boardState.teamMembers} activityOptions={boardState.activityOptions} durationOptions={boardState.durationOptions}
                                 onManageCategories={()=>setShowManageCategories(true)}
                                 onManageMembers={()=>setShowManageMembers(true)}
-                                onSave={(data, baseData) => {
+                                onSave={(data, baseData, archiveAction) => {
                                     const nowIso = new Date().toISOString();
                                     let newData;
-                                    try { newData = { ...KanbanSync.linkCustomer(data, data.customerId, (localRef.current.board.customers || [])), lastUpdated: nowIso }; }
+                                    try {
+                                        newData = { ...KanbanSync.linkCustomer(data, data.customerId, (localRef.current.board.customers || [])), lastUpdated: nowIso };
+                                        if (archiveAction === 'archive') newData = KanbanSync.archiveCard(newData,nowIso);
+                                        if (archiveAction === 'restore') newData = KanbanSync.restoreCard(newData,localRef.current.board,nowIso);
+                                    }
                                     catch (error) { notify(error.message, 'error'); return; }
                                     if (editingCardId) {
                                         const current = localRef.current.clients.find(c=>c.id===editingCardId);
                                         if (!current) { notify('Este cartão foi excluído em outra sessão. Feche o formulário e confira o quadro.', 'error'); return; }
                                         try { newData = KanbanSync.merge(baseData, newData, current, 'cartão'); }
                                         catch(error) { notify(error.message, 'error'); return; }
+                                        if (archiveAction !== 'restore' && KanbanSync.isArchived(current) && !newData.archivedAt) newData.archivedAt = current.archivedAt || nowIso;
                                     }
                                     if(editingCardId) {
                                         const oldCard = clients.find(c => c.id === editingCardId) || {};
-                                        const trackedFields = ['name','customerId','email','phone','category','assignedTo','address','activity','deadlineDate','deadlineTime','duration','rating','link','columnId','value'];
+                                        const trackedFields = ['name','customerId','email','phone','category','assignedTo','address','activity','deadlineDate','deadlineTime','duration','rating','link','columnId','value','archivedAt','archivedFromColumnId'];
                                         const changes = [];
                                         trackedFields.forEach(field => {
                                             const before = oldCard[field];
@@ -1847,7 +1916,7 @@
                                         if (changes.length > 0) {
                                             addLogEntry({
                                                 kind: 'card',
-                                                action: 'edit',
+                                                action: archiveAction === 'archive' || archiveAction === 'restore' ? archiveAction : 'edit',
                                                 cardId: editingCardId,
                                                 cardName: newData.name || oldCard.name || '',
                                                 changes
@@ -1880,30 +1949,9 @@
                                     }
                                     setShowAddCard(false);
                                 }}
-                                onDelete={() => requestConfirmation('Excluir', 'Tem certeza?', async () => {
-                                    const card = clients.find(c=>c.id===editingCardId);
-                                    setUndoStack({ type: 'card', data: card });
-                                    if (card?.googleCalendarEventId) {
-                                        const deleteFromCalendar = window.confirm('Excluir também do Google Calendar?');
-                                        if (deleteFromCalendar) {
-                                            await deleteCalendarEvent(card.googleCalendarEventId);
-                                        }
-                                    }
-                                    if (card) {
-                                        const colTitle = boardState.columns[card.columnId]?.title || card.columnId;
-                                        addLogEntry({
-                                            kind: 'card',
-                                            action: 'delete',
-                                            cardId: card.id,
-                                            cardName: card.name,
-                                            changes: [
-                                                { field: 'coluna', before: colTitle, after: '' }
-                                            ]
-                                        });
-                                    }
-                                    triggerSave({ clients: clients.filter(c => c.id !== editingCardId) });
-                                    setShowAddCard(false);
-                                })}
+                                onDelete={()=>deleteCard(editingCardId)}
+                                archived={KanbanSync.isArchived(clients.find(c=>c.id === editingCardId) || {})}
+
                             />
                         </div>
                     </div>
@@ -2253,7 +2301,7 @@
                       {!canCreateCard && <p>Crie uma coluna no quadro para adicionar cartões.</p>}
                       {!linked.length && <p>Nenhum cartão vinculado.</p>}
                       {linked.map(card=><button type="button" key={card.id} onClick={()=>onOpenCard(card.id)}>
-                          <strong>{card.name}</strong><span>{columns[card.columnId]?.title || card.columnId}{card.deadlineDate ? ` · ${KanbanSync.deadlineDate(card)?.toLocaleString('pt-BR') || card.deadlineDate}` : ''}</span>
+                          <strong>{card.name}</strong><span>{KanbanSync.isArchived(card) ? 'Arquivado' : columns[card.columnId]?.title || card.columnId}{card.deadlineDate ? ` · ${KanbanSync.deadlineDate(card)?.toLocaleString('pt-BR') || card.deadlineDate}` : ''}</span>
                           {(card.notes || []).length > 0 && <span>Última anotação: {card.notes.at(-1).text}</span>}
                       </button>)}
                   </div>}
@@ -2261,7 +2309,7 @@
           </section>;
       }
 
-      function CardForm({ initialData, customers = [], onSaveCustomer, columns = [], categories, teamMembers, activityOptions, durationOptions, onSave, onDelete, onManageCategories = () => {}, onManageMembers = () => {} }) {
+      function CardForm({ initialData, customers = [], onSaveCustomer, columns = [], categories, teamMembers, activityOptions, durationOptions, onSave, onDelete, archived = false, onManageCategories = () => {}, onManageMembers = () => {} }) {
           const normalizeInitialData = (d) => {
               const v = Number(d?.value || 0) || 0;
               const valueKind = d?.valueKind || (v < 0 ? 'despesa' : 'receita');
@@ -2338,7 +2386,7 @@
 
           // Limpeza ao desmontar
           useEffect(() => {
-              return () => {
+          return () => {
                   Object.values(recognitionRefs.current).forEach(rec => {
                       rec.onend = null;
                       rec.onresult = null;
@@ -2349,9 +2397,7 @@
                   });
               };
           }, []);
-          return (
-              <form onSubmit={e => {
-                  e.preventDefault();
+          const submitCard = archiveAction => {
                   if (customerEditor) {
                       alert('Salve ou cancele a edição do cliente antes de salvar o cartão.');
                       return;
@@ -2362,8 +2408,10 @@
                   }
                   const abs = Math.abs(Number(formData.value || 0) || 0);
                   const signedValue = (formData.valueKind === 'despesa') ? -abs : abs;
-                  onSave({ ...formData, value: signedValue }, originalData.current);
-              }}>
+                  onSave({ ...formData, value: signedValue }, originalData.current, archiveAction);
+          };
+          return (
+              <form onSubmit={e=>{e.preventDefault();submitCard();}}>
                   {voiceAvailable && <p id="voice-hint" className="voice-hint">Voz: campos com borda azul aceitam ditado. Mantenha pressionado para falar.</p>}
                   <p className="voice-status" role="status">{voiceStatus}</p>
                   <label className="field-label">Coluna<select className="w-full border p-2 rounded mb-4" value={formData.columnId || ''} onChange={e=>h('columnId',e.target.value)} required><option value="" disabled>Escolha a coluna</option>{columns.map(col=><option key={col.id} value={col.id}>{col.title}</option>)}</select></label>
@@ -2604,6 +2652,7 @@
                      </div>
                   <div className="flex justify-between border-t pt-4">
                       {initialData.id && <button type="button" onClick={onDelete} className="text-red-500 font-bold">Excluir</button>}
+                      {initialData.id && <button type="button" onClick={e=>{if(e.currentTarget.form.reportValidity())submitCard(archived ? 'restore' : 'archive');}}>{archived ? 'Restaurar ao quadro' : 'Arquivar'}</button>}
                       <button className="px-6 py-2 bg-teal-600 text-white font-bold rounded shadow ml-auto">Salvar</button>
                   </div>
               </form>
@@ -2639,7 +2688,7 @@
           };
       }
 
-      function Card({ card, compact, pulseEnabled = true, now = Date.now(), onDragStart, onFileDrop, onClick }) {
+      function Card({ card, compact, pulseEnabled = true, now = Date.now(), onDragStart, onFileDrop, onClick, onArchive, onRestore, onDelete, onUpdate }) {
           const [hovered, setHovered] = useState(false);
           const [focused, setFocused] = useState(false);
           const showDetails = !compact || hovered || focused;
@@ -2647,6 +2696,7 @@
           const {diffDays, isInactive, isRecent, pulseDuration, pulseColor} = getCardSignals(card, now);
           const durationColor = {Minutos:'#22864c', Horas:'#b58a12', Dia:'#3275cc', Dias:'#263238'}[card.duration];
           return (
+              <div className="card-item">
               <div data-card-id={card.id} role="button" tabIndex={0} aria-label={`Abrir cartão: ${card.name}${card.customerName ? ` · Cliente: ${card.customerName}` : ''}`} draggable onDragStart={e => onDragStart(e, card.id)} onClick={onClick}
                     onKeyDown={e=>{if(e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')){e.preventDefault();onClick();}}}
                    onDragOver={e=>e.preventDefault()} onDrop={e=>onFileDrop(e, card.id)}
@@ -2714,6 +2764,15 @@
                       </div>
                   )}
                   {isInactive && <div className="card-meta card-inactivity" title={`Sem atualização há ${diffDays} dias`}>{compact ? `Inativo · ${diffDays}d` : `Sem atualização há ${diffDays} dias`}</div>}
+              </div>
+                  {(KanbanSync.isArchived(card) || KanbanSync.isOverdue(card,now)) && <div className="card-archive-actions" onClick={e=>e.stopPropagation()}>
+                      <span>{KanbanSync.isArchived(card) ? 'Arquivado' : 'Atrasado'}</span>
+                      {KanbanSync.isArchived(card)
+                          ? <button type="button" onClick={onRestore}>Restaurar</button>
+                          : <button type="button" onClick={onArchive}>Arquivar</button>}
+                      <button type="button" onClick={onDelete}>Excluir</button>
+                      {!KanbanSync.isArchived(card) && <button type="button" onClick={onUpdate}>Atualizar</button>}
+                  </div>}
               </div>
           );
       }
