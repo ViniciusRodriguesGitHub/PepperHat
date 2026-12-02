@@ -404,7 +404,7 @@
         const notifiedTasksRef = useRef(new Set()); // Armazena IDs de tarefas já notificadas
 
         const [compactCards, setCompactCards] = useState(true);
-        const [cardGrouping, setCardGrouping] = useState(() => { try { return localStorage.getItem('kanban-card-grouping') || 'none'; } catch { return 'none'; } });
+        const [cardGrouping, setCardGrouping] = useState(() => { try { const saved = localStorage.getItem('kanban-card-grouping'); return ['none','day','week'].includes(saved) ? saved : 'week'; } catch { return 'week'; } });
         const [cardClock, setCardClock] = useState(Date.now);
         useEffect(() => {
             const timer = setInterval(() => setCardClock(Date.now()), 60000);
@@ -438,7 +438,7 @@
         };
 
         const [uiState, setUiState] = useState({
-            newClient: { name: '', email: '', phone: '', notes: [], rating: 3, category: '', assignedTo: '', address: '', activity: '', deadlineDate: '', deadlineTime: '', duration: '', columnId: '', isPulsing: true, link: '', value: 0, valueKind: 'receita' },
+            newClient: { name: '', email: '', phone: '', notes: [], rating: 4, category: '', assignedTo: '', address: '', activity: '', deadlineDate: '', deadlineTime: '', duration: '', columnId: '', isPulsing: true, link: '', value: 0, valueKind: 'receita' },
             newCategory: '', newColumnName: '', newTeamMemberName: ''
         });
 
@@ -1239,7 +1239,7 @@
                         phone: parsed.phone,
                         category: parsed.category || 'Importado',
                         assignedTo: parsed.assignedTo,
-                        rating: 3,
+                        rating: 4,
                         columnId: defaultColId,
                         notes: [],
                         createdAt: new Date().toISOString(),
@@ -2341,7 +2341,7 @@
                           </select>
                         </div>
                       </div>
-                      <div className="col-span-1 md:col-span-2" style={{ minWidth: 0 }}><label className="text-xs font-bold text-gray-500">AVALIAÇÃO</label><div className="flex gap-1">{[1,2,3,4,5].map(s=><button type="button" key={s} onClick={()=>h('rating',s)} className={`text-xl ${s<=(formData.rating||0)?'text-yellow-400':'text-gray-300'}`}>★</button>)}</div></div>
+                      <div className="col-span-1 md:col-span-2" style={{ minWidth: 0 }}><label className="text-xs font-bold text-gray-500">IMPORTÂNCIA</label><div className="flex gap-1">{[1,2,3,4,5].map(s=><button type="button" key={s} aria-label={`Importância: ${s} de 5`} aria-pressed={s === formData.rating} onClick={()=>h('rating',s)} className={`text-xl ${s<=(formData.rating||0)?'text-yellow-400':'text-gray-300'}`}>★</button>)}</div></div>
                   </div>
                     <div className="bg-gray-50 p-3 rounded border mb-4 text-left" style={{ minWidth: 0 }}>
                     <label className="text-xs font-bold text-gray-500 text-left w-full block">✏️ ANOTAÇÕES</label>
@@ -2432,7 +2432,10 @@
           const updated = new Date(card.lastUpdated || '').getTime();
           const created = new Date(card.createdAt || '').getTime();
           const age = now - (Number.isFinite(updated) ? updated : created);
+          const progress = Number.isFinite(age) ? Math.min(1, Math.max(0, age / (48 * 3600000))) : 1;
           return {
+              pulseDuration: 0.5 + progress * 1.5,
+              pulseColor: `rgb(${Math.round(184 + 37 * progress)}, ${Math.round(238 - 48 * progress)}, ${Math.round(184 + 37 * progress)})`,
               diffDays: Math.floor(age / 86400000),
               isInactive: Number.isFinite(age) && age > 7 * 86400000,
               isRecent: Number.isFinite(age) && age >= 0 && age < 48 * 3600000 && card.isPulsing !== false
@@ -2444,7 +2447,7 @@
           const [focused, setFocused] = useState(false);
           const showDetails = !compact || hovered || focused;
 
-          const {diffDays, isInactive, isRecent} = getCardSignals(card, now);
+          const {diffDays, isInactive, isRecent, pulseDuration, pulseColor} = getCardSignals(card, now);
           const durationColor = {Minutos:'#22864c', Horas:'#b58a12', Dia:'#3275cc', Dias:'#263238'}[card.duration];
           return (
               <div data-card-id={card.id} role="button" tabIndex={0} aria-label={`Abrir cartão: ${card.name}`} draggable onDragStart={e => onDragStart(e, card.id)} onClick={onClick}
@@ -2459,14 +2462,14 @@
 
                    <div className="card-heading">
                        <div className="card-title font-bold text-gray-800 min-w-0 break-words">
-                          <span className={`card-leading-icon ${pulseEnabled && isRecent ? 'icon-pulse' : ''}`} title={isRecent ? 'Atualizado nas últimas 48 horas' : (card.activity || card.category || 'Sem atividade')}>
+                          <span className={`card-leading-icon ${pulseEnabled && isRecent ? 'icon-pulse' : ''}`} style={{'--icon-pulse-duration':`${pulseDuration}s`, '--icon-pulse-color':pulseColor}} title={isRecent ? 'Atualizado nas últimas 48 horas' : (card.activity || card.category || 'Sem atividade')}>
                             {({Interna:'🏠',Externa:'🚗',Digital:'📱'}[card.activity] || (!card.activity && {Cerimonialista:'💐',Hotel:'🏨',Teatro:'🎭',Eventos:'🍾',Corporativo:'👔','Setor Público':'🏛️','Serviço Social':'🌎'}[card.category])) || '□'}
                           </span>
                           {/* Name */}
                           <span className="min-w-0 break-words">{card.name}</span>
 
                           {/* Star after name */}
-                          {!compact && Number.isFinite(card.rating) && card.rating > 0 && <span className="card-rating ml-1 text-xs font-normal text-gray-600 whitespace-nowrap" aria-label={`Avaliação: ${card.rating} de 5`}>★ {card.rating}/5</span>}
+                          {!compact && Number.isFinite(card.rating) && card.rating > 0 && <span className="card-rating ml-1 text-xs font-normal text-gray-600 whitespace-nowrap" aria-label={`Importância: ${card.rating} de 5`}>★ {card.rating}/5</span>}
                       </div>
                       {card.deadlineDate && (
                           <div className={`card-deadline text-xs rounded shrink-0 ${new Date(`${card.deadlineDate}T${card.deadlineTime || '23:59'}:00`).getTime() < Date.now() ? 'deadline-overdue' : ''}`}>

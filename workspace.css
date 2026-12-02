@@ -87,7 +87,7 @@ button,select,a,input,textarea { touch-action:manipulation; }
   .workspace-toolbar>div.flex-grow { display:none; }
   .filter-toggle { display:block; background:#edf2f4; }
   .workspace-toolbar input { width:auto; }
-  .board-rail>[data-column-id] { width:calc(100vw - 28px)!important; max-width:calc(100vw - 28px)!important; }
+  .board-rail>[data-column-id] { width:min(220px, calc(100vw - 3rem))!important; max-width:calc(100vw - 3rem)!important; }
   .workspace .fixed { max-width:100vw; }
   .workspace .fixed.top-4 { left:12px; right:12px; }
 }
@@ -103,8 +103,8 @@ button,select,a,input,textarea { touch-action:manipulation; }
 .workspace .task-card[data-duration] { border-left:4px solid var(--card-duration-color)!important; }
 .task-card .card-inactivity { color:#96382e; font-weight:600; }
 .task-card .card-leading-icon { display:inline-block; margin-right:3px; padding:0 2px; border:1px solid transparent; border-radius:3px; }
-.icon-pulse { animation:card-icon-recent 3.2s ease-in-out infinite; }
-@keyframes card-icon-recent { 0%,100% { background:#fff; color:inherit; border-color:transparent; } 50% { background:#d4eee4; color:#235e50; border-color:#397e91; } }
+.icon-pulse { animation:card-icon-recent var(--icon-pulse-duration, .5s) cubic-bezier(.66,0,.33,1) infinite; }
+@keyframes card-icon-recent { 0%,100% { background:#fff; color:inherit; border-color:transparent; } 50% { background:var(--icon-pulse-color, #b8eeb8); color:#244957; border-color:#397e91; } }
 .card-compact .card-heading { display:flex; align-items:baseline; gap:4px; }
 .card-compact .card-title { flex:1; min-width:0; }
 .card-compact .card-deadline { flex:none; margin-left:auto; white-space:nowrap; }
@@ -124,6 +124,6 @@ button,select,a,input,textarea { touch-action:manipulation; }
 .voice-status { color:#96382e; font-size:12px; line-height:1.5; }
 .voice-status:empty { display:none; }
 @media(prefers-reduced-motion:reduce) {
-  .icon-pulse { animation:none; background:#d4eee4; color:#235e50; border-color:#397e91!important; }
+  .icon-pulse { animation:none; background:var(--icon-pulse-color, #b8eeb8); color:#244957; border-color:#397e91!important; }
   .pulse-reduced-note { display:inline; }
 }
