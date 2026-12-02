@@ -68,11 +68,18 @@
     constructor(storage, scope, id) {
       this.storage = storage;
       this.prefix = 'kanban-pending-v1:' + JSON.stringify(scope) + ':';
-      this.key = this.prefix + id;
+      this.baseKey = this.prefix + id + ':' + (root.crypto?.randomUUID?.() || Date.now().toString(36) + Math.random().toString(36).slice(2));
+      this.key = this.baseKey;
+      this.sequence = 0;
     }
     save(items) {
       if (!items.length) { this.storage.removeItem(this.key); return; }
-      this.storage.setItem(this.key, JSON.stringify({ version: 1, updatedAt: new Date().toISOString(), items }));
+      const previous = this.key;
+      const next = this.baseKey + ':' + (++this.sequence);
+      // Publish a new immutable revision first. Other tabs only delete old keys.
+      this.storage.setItem(next, JSON.stringify({ version: 1, updatedAt: new Date().toISOString(), items }));
+      this.key = next;
+      this.storage.removeItem(previous);
     }
     list() {
       const records = [];
