@@ -404,6 +404,7 @@
         const notifiedTasksRef = useRef(new Set()); // Armazena IDs de tarefas já notificadas
 
         const [compactCards, setCompactCards] = useState(true);
+        const [cardGrouping, setCardGrouping] = useState(() => { try { return localStorage.getItem('kanban-card-grouping') || 'none'; } catch { return 'none'; } });
         const [cardClock, setCardClock] = useState(Date.now);
         useEffect(() => {
             const timer = setInterval(() => setCardClock(Date.now()), 60000);
@@ -1460,6 +1461,7 @@
                     </div>
                     <button className="filter-toggle" aria-expanded={showFilters} onClick={()=>setShowFilters(!showFilters)}>Filtros{[filterCategory,filterMember,filterActivity,filterDuration].filter(Boolean).length ? ` (${[filterCategory,filterMember,filterActivity,filterDuration].filter(Boolean).length})` : ''}</button>
                     <button onClick={()=>setCompactCards(!compactCards)} className="text-sm bg-gray-100 px-3 py-1 rounded hover:bg-gray-200">{compactCards ? 'Expandir' : 'Compactar'}</button>
+                    <label className="text-xs">Agrupar por <select aria-label="Agrupamento dos cartões" value={cardGrouping} onChange={e=>{setCardGrouping(e.target.value);try{localStorage.setItem('kanban-card-grouping',e.target.value);}catch{}}}><option value="none">Sem agrupamento</option><option value="day">Dia do prazo</option><option value="week">Semana do prazo</option></select></label>
                     <div className="pulse-controls">
                         <button type="button" className="text-sm bg-gray-100 px-3 py-1 rounded" aria-pressed={pulseEnabled} aria-describedby="pulse-explanation" onClick={()=>{setPulseEnabled(!pulseEnabled);try{localStorage.setItem('kanban-card-pulse',pulseEnabled?'off':'on');}catch{}}}>{pulseEnabled ? 'Pausar pulso' : 'Ativar pulso'}</button>
                         <span id="pulse-explanation" className="pulse-caption">{pulseEnabled ? `${clients.filter(c=>getCardSignals(c,Math.max(cardClock,Date.now())).isRecent).length} recentes · 48h` : 'Pulso pausado'}{pulseEnabled && <span className="pulse-reduced-note"> · movimento reduzido: sinal fixo</span>}</span>
@@ -1615,11 +1617,14 @@
                                     </div>
 
                                     <div className="column-cards">
-                                        {colCards.map(c => (
+                                        {groupCardsByDeadline(colCards, cardGrouping).map(group => (
+                                          <div key={group.key} className={cardGrouping === 'none' ? 'card-group-plain' : 'card-date-group'}>
+                                            {cardGrouping !== 'none' && <div className="card-group-label">{group.label}</div>}
+                                            {group.cards.map(c => (
                                             <Card key={c.id} card={c} compact={compactCards} pulseEnabled={pulseEnabled} now={Math.max(cardClock,Date.now())}
                                                 onDragStart={handleDragStart} onFileDrop={handleFileDrop}
                                                 onClick={()=>{setEditingCardId(c.id); setShowAddCard(true);}} />
-                                        ))}
+                                        ))}</div>))}
 
                                         <button onClick={()=>{setUiState(s=>({...s, newClient:{...s.newClient, columnId: colId}})); setEditingCardId(null); setShowAddCard(true);}} className="w-full py-2 border-2 border-dashed border-gray-300 text-gray-500 rounded hover:bg-white hover:border-teal-400 transition-colors">+ Novo</button>
                                     </div>
@@ -2408,6 +2413,21 @@
           );
       }
 
+      function groupCardsByDeadline(cards, mode) {
+          if (!['day','week'].includes(mode)) return [{key:'all', cards}];
+          const groups = new Map();
+          for (const card of cards) {
+              const parts = /^(\d{4})-(\d{2})-(\d{2})$/.exec(card.deadlineDate || '');
+              const date = parts ? new Date(+parts[1], +parts[2]-1, +parts[3]) : null;
+              const valid = date && date.getFullYear() === +parts[1] && date.getMonth() === +parts[2]-1 && date.getDate() === +parts[3];
+              if (valid && mode === 'week') date.setDate(date.getDate() - (date.getDay()+6)%7);
+              const key = valid ? [date.getFullYear(),date.getMonth()+1,date.getDate()].join('-') : 'none';
+              if (!groups.has(key)) groups.set(key, {key, label:valid ? (mode === 'week' ? 'Semana de ' : '')+date.toLocaleDateString('pt-BR') : 'Sem prazo', cards:[]});
+              groups.get(key).cards.push(card);
+          }
+          return Array.from(groups.values());
+      }
+
       function getCardSignals(card, now = Date.now()) {
           const updated = new Date(card.lastUpdated || '').getTime();
           const created = new Date(card.createdAt || '').getTime();
@@ -2431,37 +2451,26 @@
                     onKeyDown={e=>{if(e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')){e.preventDefault();onClick();}}}
                    onDragOver={e=>e.preventDefault()} onDrop={e=>onFileDrop(e, card.id)}
                    data-inactive={isInactive} data-duration={durationColor ? card.duration : undefined}
-                   style={{'--card-duration-color':durationColor}}
+                   style={{'--card-duration-color':durationColor, opacity:compact ? (card.rating === 0 ? 0.3 : Math.min(5, Math.max(1, Number(card.rating) || 5)) / 5) : 1}}
                    onMouseEnter={()=>setHovered(true)} onMouseLeave={()=>setHovered(false)}
                    onFocusCapture={()=>setFocused(true)} onBlurCapture={e=>{if(!e.currentTarget.contains(e.relatedTarget))setFocused(false);}}
-                   className={`task-card bg-white p-3 rounded border border-gray-200 cursor-pointer ${pulseEnabled && isRecent ? 'card-pulse' : ''}`}
+                   className={`task-card bg-white p-3 rounded border border-gray-200 cursor-pointer ${compact ? 'card-compact' : ''}`}
                    title={(card.notes || []).map(n => n.text).join('\n')}>
 
                    <div className="card-heading">
                        <div className="card-title font-bold text-gray-800 min-w-0 break-words">
-                          {/* Emoji Activities */}
-                          {card.activity === 'Interna' && <span title="Atividade: Interna">🏠</span>}
-                          {card.activity === 'Externa' && <span title="Atividade: Externa">🚗</span>}
-                          {card.activity === 'Digital' && <span title="Atividade: Digital">📱</span>}
-
-                          {/* Emoji Categories (only if not activity) */}
-                          {!card.activity && card.category === 'Cerimonialista' && <span title="Categoria: Cerimonialista">💐</span>}
-                          {!card.activity && card.category === 'Hotel' && <span title="Categoria: Hotel">🏨</span>}
-                          {!card.activity && card.category === 'Teatro' && <span title="Categoria: Teatro">🎭</span>}
-                          {!card.activity && card.category === 'Eventos' && <span title="Categoria: Eventos">🍾</span>}
-                          {!card.activity && card.category === 'Corporativo' && <span title="Categoria: Corporativo">👔</span>}
-                          {!card.activity && card.category === 'Setor Público' && <span title="Categoria: Setor Público">🏛️</span>}
-                          {!card.activity && card.category === 'Serviço Social' && <span title="Categoria: Serviço Social">🌎</span>}
-
+                          <span className={`card-leading-icon ${pulseEnabled && isRecent ? 'icon-pulse' : ''}`} title={isRecent ? 'Atualizado nas últimas 48 horas' : (card.activity || card.category || 'Sem atividade')}>
+                            {({Interna:'🏠',Externa:'🚗',Digital:'📱'}[card.activity] || (!card.activity && {Cerimonialista:'💐',Hotel:'🏨',Teatro:'🎭',Eventos:'🍾',Corporativo:'👔','Setor Público':'🏛️','Serviço Social':'🌎'}[card.category])) || '□'}
+                          </span>
                           {/* Name */}
                           <span className="min-w-0 break-words">{card.name}</span>
 
                           {/* Star after name */}
-                          {Number.isFinite(card.rating) && card.rating > 0 && <span className="card-rating ml-1 text-xs font-normal text-gray-600 whitespace-nowrap" aria-label={`Avaliação: ${card.rating} de 5`}>★ {card.rating}/5</span>}
+                          {!compact && Number.isFinite(card.rating) && card.rating > 0 && <span className="card-rating ml-1 text-xs font-normal text-gray-600 whitespace-nowrap" aria-label={`Avaliação: ${card.rating} de 5`}>★ {card.rating}/5</span>}
                       </div>
                       {card.deadlineDate && (
                           <div className={`card-deadline text-xs rounded shrink-0 ${new Date(`${card.deadlineDate}T${card.deadlineTime || '23:59'}:00`).getTime() < Date.now() ? 'deadline-overdue' : ''}`}>
-                              <span>{new Date(`${card.deadlineDate}T${card.deadlineTime || '23:59'}:00`).getTime() < Date.now() ? 'Atrasado · ' : 'Prazo · '}</span>
+                              {!compact && <span>{new Date(`${card.deadlineDate}T${card.deadlineTime || '23:59'}:00`).getTime() < Date.now() ? 'Atrasado · ' : 'Prazo · '}</span>}
                               {(() => {
                                 const [y, mo, da] = (card.deadlineDate || '').split('-').map(Number);
                                 const [hh = 0, mm = 0] = (card.deadlineTime || '00:00').split(':').map((n) => parseInt(n, 10) || 0);
@@ -2486,12 +2495,12 @@
                       )}
                   </div>
 
-                  <div className="card-meta">
+                  {!compact && <div className="card-meta">
                       {isRecent && <span className="card-recent-label" title="Atualizado nas últimas 48 horas">{compact ? 'Recente' : 'Atualizado recentemente'}</span>}
                       {card.assignedTo && <span title={`Responsável: ${card.assignedTo}`}>{!compact && 'Responsável: '}{card.assignedTo}</span>}
                       {card.duration && <span title={`Duração: ${card.duration}`}>{!compact && 'Duração: '}{card.duration}</span>}
                       {!!card.notes?.length && <span>{card.notes.length} {compact ? 'anot.' : card.notes.length === 1 ? 'anotação' : 'anotações'}</span>}
-                  </div>
+                  </div>}
                   {showDetails && (
                       <div className="card-contacts">
                           <div className="text-xs text-gray-500 flex flex-wrap gap-1">

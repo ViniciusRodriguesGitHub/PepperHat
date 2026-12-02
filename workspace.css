@@ -102,12 +102,15 @@ button,select,a,input,textarea { touch-action:manipulation; }
 .workspace .task-card[data-inactive="true"] { border-color:#be5147!important; }
 .workspace .task-card[data-duration] { border-left:4px solid var(--card-duration-color)!important; }
 .task-card .card-inactivity { color:#96382e; font-weight:600; }
-.card-pulse { isolation:isolate; }
-.card-pulse>div { position:relative; z-index:1; }
-.card-pulse::before { content:""; position:absolute; inset:0; border-radius:inherit; background:#d4eee4; pointer-events:none; opacity:0; animation:card-recent-fill 3.2s ease-in-out infinite; }
-.card-pulse::after { content:""; position:absolute; inset:-2px; border:2px solid #397e91; border-radius:8px; pointer-events:none; opacity:.15; animation:card-recent-ring 3.2s ease-in-out infinite; }
-@keyframes card-recent-fill { 0%,100% { opacity:0; } 50% { opacity:1; } }
-@keyframes card-recent-ring { 0%,100% { opacity:.15; } 50% { opacity:1; } }
+.task-card .card-leading-icon { display:inline-block; margin-right:3px; padding:0 2px; border:1px solid transparent; border-radius:3px; }
+.icon-pulse { animation:card-icon-recent 3.2s ease-in-out infinite; }
+@keyframes card-icon-recent { 0%,100% { background:#fff; color:inherit; border-color:transparent; } 50% { background:#d4eee4; color:#235e50; border-color:#397e91; } }
+.card-compact .card-heading { display:flex; align-items:baseline; gap:4px; }
+.card-compact .card-title { flex:1; min-width:0; }
+.card-compact .card-deadline { flex:none; margin-left:auto; white-space:nowrap; }
+.card-date-group,.card-group-plain { display:flex; flex-direction:column; gap:4px; min-width:0; }
+.card-date-group { border:1px solid #aabdc5; border-radius:6px; padding:3px; }
+.card-group-label { font-size:10px; color:var(--muted); }
 .task-card .card-recent-label { color:#235e50; font-size:10px; font-weight:600; }
 .pulse-controls { display:flex; align-items:center; flex-wrap:wrap; gap:2px 4px; }
 .pulse-caption { font-size:10px; color:var(--muted); }
@@ -118,7 +121,6 @@ button,select,a,input,textarea { touch-action:manipulation; }
 .voice-status { color:#96382e; font-size:12px; line-height:1.5; }
 .voice-status:empty { display:none; }
 @media(prefers-reduced-motion:reduce) {
-  .card-pulse::before { animation:none; opacity:.45; }
-  .card-pulse::after { animation:none; opacity:.5; }
+  .icon-pulse { animation:none; background:#d4eee4; color:#235e50; border-color:#397e91!important; }
   .pulse-reduced-note { display:inline; }
 }
