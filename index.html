@@ -427,6 +427,13 @@
         const readyRef = useRef(false);
         const queueRef = useRef(null);
         const mountedRef = useRef(true);
+        const journalRef = useRef(null);
+        const recoveryCheckedRef = useRef(false);
+        const recoverySourceRef = useRef(null);
+        const recoveryDraftsRef = useRef([]);
+        const [recoveryDrafts, setRecoveryDrafts] = useState([]);
+        const [draftError, setDraftError] = useState('');
+        const importPendingRef = useRef(false);
 
         const topScrollRef = useRef(null);
         const bottomScrollRef = useRef(null);
@@ -455,6 +462,15 @@
             setBoardState(next.board); setClients(next.clients); setLogs(next.logs);
             if (next.pageTitle) setPageTitle(next.pageTitle);
         };
+        const writeDraft = items => {
+            try {
+                if (!journalRef.current) throw new Error('Armazenamento local indisponível.');
+                journalRef.current.save(items);
+                if (mountedRef.current) setDraftError('');
+            } catch {
+                if (mountedRef.current) setDraftError('Não foi possível atualizar a cópia local de recuperação. Mantenha esta aba aberta e baixe um backup das alterações pendentes.');
+            }
+        };
         if (!queueRef.current) queueRef.current = new KanbanSync.SaveQueue({
             persist: changes => window.runTransaction(window.db, async transaction => {
                 const ref = getDocRef();
@@ -466,12 +482,23 @@
                 transaction.set(ref, merged);
                 return merged;
             }),
+            onChange: writeDraft,
             onState: (state, error) => {
                 if (!mountedRef.current) return;
                 setSaveStatus(state);
                 setSaveError(error ? (error.code === 'conflict' ? error.message : 'Não foi possível salvar. Suas alterações continuam nesta sessão. Confira a conexão e tente novamente.') : '');
             },
-            onSaved: data => { if (mountedRef.current) showDocument(data); }
+            onSaved: data => {
+                if (recoverySourceRef.current) {
+                    try { for (const record of recoverySourceRef.current) journalRef.current.remove(record); }
+                    catch { if (mountedRef.current) setDraftError('Os dados foram salvos, mas a cópia local não pôde ser removida.'); }
+                    recoverySourceRef.current = null;
+                }
+                if (mountedRef.current) {
+                    showDocument(data);
+                    if (importPendingRef.current) { importPendingRef.current = false; notify('Importação salva com sucesso!'); }
+                }
+            }
         });
         useEffect(() => {
             mountedRef.current = true;
@@ -479,6 +506,15 @@
             const unsub = window.onSnapshot(getDocRef(), { includeMetadataChanges: true }, snapshot => {
                 setSyncError(false);
                 readyRef.current = true;
+                if (!recoveryCheckedRef.current) {
+                    recoveryCheckedRef.current = true;
+                    try {
+                        journalRef.current = new KanbanSync.DraftJournal(window.localStorage, [user.uid, storageMode, projectId], uid());
+                        const copies = journalRef.current.list();
+                        recoveryDraftsRef.current = copies;
+                        setRecoveryDrafts(copies);
+                    } catch { setDraftError('Não foi possível ler as cópias locais de recuperação. Nenhuma cópia foi apagada.'); }
+                }
                 if (!queueRef.current.items.length && !resizingRef.current.isResizing) {
                     showDocument(snapshot.exists() ? snapshot.data() : { board: defaultBoardState, clients: [], logs: [] });
                     setSaveStatus(snapshot.metadata.fromCache ? 'offline' : 'saved');
@@ -496,7 +532,8 @@
         }, []);
 
         const triggerSave = data => {
-            if (!readyRef.current) { notify('Aguarde o carregamento do quadro antes de editar.', 'error'); return; }
+            if (!readyRef.current) { notify('Aguarde o carregamento do quadro antes de editar.', 'error'); return false; }
+            if (recoveryDraftsRef.current.length) { notify('Recupere ou descarte as cópias locais anteriores antes de editar.', 'error'); return false; }
             const base = {};
             for (const key of Object.keys(data)) base[key] = localRef.current[key];
             localRef.current = { ...localRef.current, ...data };
@@ -504,6 +541,30 @@
             if (data.clients) setClients(data.clients);
             if (data.logs) setLogs(data.logs);
             queueRef.current.enqueue({ base, desired: data });
+            return true;
+        };
+        const recoverDraft = record => {
+            try {
+                const queue = queueRef.current;
+                let preview = localRef.current;
+                for (const item of record.items) preview = { ...preview, ...item.desired };
+                KanbanSync.validateBackup({boardState:preview.board, clients:preview.clients, logs:preview.logs});
+                queue.restore(record.items);
+                recoverySourceRef.current = recoveryDraftsRef.current.filter(r => JSON.stringify(r.items) === JSON.stringify(record.items));
+                recoveryDraftsRef.current = [];
+                setRecoveryDrafts([]);
+                showDocument(preview);
+                queue.flush();
+            } catch (error) { notify(error.message, 'error'); }
+        };
+        const discardDraft = record => {
+            if (!window.confirm('Descartar esta cópia local? Outra aba pode ainda estar usando esses dados.')) return;
+            try {
+                if (!journalRef.current.remove(record)) { notify('A cópia foi atualizada em outra aba. Recarregue para conferir a versão atual.', 'error'); return; }
+                const remaining = recoveryDraftsRef.current.filter(r => r.key !== record.key);
+                recoveryDraftsRef.current = remaining;
+                setRecoveryDrafts(remaining);
+            } catch { setDraftError('Não foi possível remover a cópia local. Ela foi preservada.'); }
         };
         const leaveBoard = action => {
             if (queueRef.current.items.length) {
@@ -731,17 +792,21 @@
 
             const now = new Date();
             const oneHourFromNow = new Date(now.getTime() + 60 * 60 * 1000); // 1 hora
+            const twoHoursAgo = now.getTime() - 2 * 60 * 60 * 1000;
+            for (const id of notifiedTasksRef.current) {
+                if (Number(id.slice(id.lastIndexOf('_') + 1)) < twoHoursAgo) notifiedTasksRef.current.delete(id);
+            }
 
             clients.forEach(card => {
                 if (!card.deadlineDate || !card.deadlineTime) return;
 
                 try {
-                    const deadlineTime = card.deadlineTime || '23:59';
-                    const deadlineDateTime = new Date(`${card.deadlineDate}T${deadlineTime}:00`);
+                    const deadlineDateTime = KanbanSync.deadlineDate(card);
+                    if (!deadlineDateTime) return;
+                    const taskId = `${card.id}_${deadlineDateTime.getTime()}`;
 
                     // Verifica se está entre agora e 1 hora a partir de agora
                     if (deadlineDateTime >= now && deadlineDateTime <= oneHourFromNow) {
-                        const taskId = `${card.id}_${deadlineDateTime.getTime()}`;
 
                         // Evita notificações duplicadas
                         if (!notifiedTasksRef.current.has(taskId)) {
@@ -759,11 +824,6 @@
                         }
                     }
 
-                    // Remove IDs antigos (tarefas que já passaram há mais de 2 horas)
-                    const twoHoursAgo = now.getTime() - (2 * 60 * 60 * 1000);
-                    if (deadlineDateTime.getTime() < twoHoursAgo) {
-                        notifiedTasksRef.current.delete(taskId);
-                    }
                 } catch (err) {
                     console.error('Erro ao verificar tarefa:', err);
                 }
@@ -787,12 +847,20 @@
 
         // Import/Export
         const saveToLocalFile = () => {
-            const data = { boardState, clients, projectId };
+            const data = { boardState:localRef.current.board, clients:localRef.current.clients, logs:localRef.current.logs, projectId };
             const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
             const url = URL.createObjectURL(blob);
             const a = document.createElement('a'); a.href = url; a.download = `backup.json`;
             document.body.appendChild(a); a.click(); document.body.removeChild(a);
+            URL.revokeObjectURL(url);
             notify("Exportado!");
+        };
+        const downloadDraft = record => {
+            const data = new Blob([JSON.stringify(record, null, 2)], {type:'application/json'});
+            const url = URL.createObjectURL(data);
+            const link = document.createElement('a');
+            link.href = url; link.download = 'kanban-alteracoes-pendentes.json';
+            document.body.appendChild(link); link.click(); link.remove(); URL.revokeObjectURL(url);
         };
 
         const importFromLocalFile = (event) => {
@@ -802,10 +870,12 @@
             reader.onload = (ev) => {
                 try {
                     const d = JSON.parse(ev.target.result);
-                    if(!d.boardState || !d.clients) throw new Error("Formato inválido");
+                    KanbanSync.validateBackup(d);
                     requestConfirmation('Importar Backup', 'Isso substituirá todos os dados atuais na nuvem. Deseja continuar?', () => {
-                        triggerSave({ board: d.boardState, clients: d.clients });
-                        notify("Importado com sucesso!");
+                        if (triggerSave({ board: d.boardState, clients: d.clients, ...(d.logs ? {logs:d.logs} : {}) })) {
+                            importPendingRef.current = true;
+                            notify('Importação pendente de confirmação do salvamento.');
+                        }
                     });
                 } catch(err) { notify(err.message, 'error'); }
             };
@@ -1030,9 +1100,8 @@
 
                 for (const card of cardsWithDeadline) {
                     try {
-                        const deadlineDate = card.deadlineDate;
-                        const deadlineTime = card.deadlineTime || '09:00';
-                        const startDateTime = new Date(`${deadlineDate}T${deadlineTime}:00`);
+                        const startDateTime = KanbanSync.deadlineDate(card);
+                        if (!startDateTime) throw new Error('Prazo inválido');
                         const endDateTime = new Date(startDateTime.getTime() + (60 * 60 * 1000)); // 1 hora padrão
 
                         const event = {
@@ -1322,8 +1391,8 @@
                                     if (!aHas && !bHas) return (a.order || 0) - (b.order || 0);
                                     if (!aHas) return -1;
                                     if (!bHas) return 1;
-                                    const aDt = new Date(`${a.deadlineDate}T${a.deadlineTime || '00:00'}:00`);
-                                    const bDt = new Date(`${b.deadlineDate}T${b.deadlineTime || '00:00'}:00`);
+                                    const aDt = KanbanSync.deadlineDate(a);
+                                    const bDt = KanbanSync.deadlineDate(b);
                                     const diff = aDt - bDt;
                                     if (diff !== 0) return diff;
                                     return (a.order || 0) - (b.order || 0);
@@ -1343,6 +1412,7 @@
         }, [clients]);
 
         const getColumns = () => boardState.columnOrder.map(id => boardState.columns[id]).filter(Boolean);
+        const approximateBytes = useMemo(() => new Blob([JSON.stringify({board:boardState,clients,logs})]).size, [boardState,clients,logs]);
 
         return (
             <div className="workspace max-w-full mx-auto p-2 sm:p-4 md:p-8 bg-stone-50">
@@ -1363,10 +1433,29 @@
 
 
 
+                {recoveryDrafts.length > 0 && <div className="save-error" role="alert">
+                    <p>Há cópias locais de alterações não confirmadas neste usuário e quadro. Outra aba pode ainda estar usando uma delas. Escolha antes de editar.</p>
+                    {recoveryDrafts.map(record=><div key={record.key}>
+                        <span>{record.error || `${new Date(record.updatedAt).toLocaleString('pt-BR')} · ${record.items.length} alterações`} </span>
+                        <button disabled={!!record.error} onClick={()=>recoverDraft(record)}>Recuperar e tentar salvar</button>
+                        <button onClick={()=>downloadDraft(record)}>Baixar cópia</button>
+                        <button onClick={()=>discardDraft(record)}>Descartar cópia</button>
+                    </div>)}
+                </div>}
+                {draftError && <div className="save-error" role="alert"><p>{draftError}</p><button onClick={saveToLocalFile}>Baixar backup atual</button></div>}
+                {approximateBytes > 750 * 1024 && <div className="save-error" role="status">
+                    <p>Quadro grande: aproximadamente {Math.round(approximateBytes/1024)} KB, {clients.length} cartões e {logs.length} registros no histórico. O tamanho pode impedir novos salvamentos. Faça um backup antes de continuar; o histórico não foi apagado.</p>
+                    <button onClick={saveToLocalFile}>Backup JSON</button>
+                </div>}
                 {saveError && <div className="save-error" role="alert"><p>{saveError}</p>
                     {readyRef.current && <button onClick={()=>queueRef.current.flush()}>Tentar salvar novamente</button>}
                     {queueRef.current.items.length > 0 && <button onClick={saveToLocalFile}>Baixar cópia pendente</button>}
-                    <button onClick={()=>{if (!queueRef.current.running && window.confirm('Descartar as alterações locais pendentes e recarregar o quadro?')) {queueRef.current.discard(); window.location.reload();}}}>Recarregar quadro</button>
+                    <button onClick={()=>{if (!queueRef.current.running && window.confirm('Descartar as alterações locais pendentes e recarregar o quadro?')) {
+                        if (recoverySourceRef.current) {
+                            try { for (const record of recoverySourceRef.current) journalRef.current.remove(record); } catch { setDraftError('Não foi possível descartar a cópia local.'); return; }
+                        }
+                        queueRef.current.discard(); window.location.reload();
+                    }}}>Recarregar quadro</button>
                 </div>}
                 <header className="workspace-header flex justify-between items-center mb-4 shrink-0">
                     <div className="workspace-identity">
@@ -2472,12 +2561,11 @@
                           {!compact && Number.isFinite(card.rating) && card.rating > 0 && <span className="card-rating ml-1 text-xs font-normal text-gray-600 whitespace-nowrap" aria-label={`Importância: ${card.rating} de 5`}>★ {card.rating}/5</span>}
                       </div>
                       {card.deadlineDate && (
-                          <div className={`card-deadline text-xs rounded shrink-0 ${new Date(`${card.deadlineDate}T${card.deadlineTime || '23:59'}:00`).getTime() < Date.now() ? 'deadline-overdue' : ''}`}>
-                              {!compact && <span>{new Date(`${card.deadlineDate}T${card.deadlineTime || '23:59'}:00`).getTime() < Date.now() ? 'Atrasado · ' : 'Prazo · '}</span>}
+                          <div className={`card-deadline text-xs rounded shrink-0 ${(KanbanSync.deadlineDate(card)?.getTime() ?? Infinity) < Date.now() ? 'deadline-overdue' : ''}`}>
+                              {!compact && <span>{(KanbanSync.deadlineDate(card)?.getTime() ?? Infinity) < Date.now() ? 'Atrasado · ' : 'Prazo · '}</span>}
                               {(() => {
-                                const [y, mo, da] = (card.deadlineDate || '').split('-').map(Number);
-                                const [hh = 0, mm = 0] = (card.deadlineTime || '00:00').split(':').map((n) => parseInt(n, 10) || 0);
-                                const deadline = new Date(y, mo - 1, da, hh, mm, 0, 0);
+                                const deadline = KanbanSync.deadlineDate(card);
+                                if (!deadline) return 'Prazo inválido';
                                 const now = new Date();
                                 const diffTime = deadline.getTime() - now.getTime();
                                 const startOfLocalDay = (d) => new Date(d.getFullYear(), d.getMonth(), d.getDate());

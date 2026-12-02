@@ -5,6 +5,97 @@
   const canonical = value => JSON.stringify(value, (_, item) => object(item)
     ? Object.fromEntries(Object.keys(item).sort().map(key => [key, item[key]])) : item);
   const equal = (a, b) => a === b || canonical(a) === canonical(b);
+  function deadlineDate(card) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(card.deadlineDate || '')) return null;
+    const [y, m, d] = card.deadlineDate.split('-').map(Number);
+    const time = card.deadlineTime || '23:59';
+    if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(time)) return null;
+    const [h, min] = time.split(':').map(Number);
+    const date = new Date(y, m - 1, d, h, min);
+    return date.getFullYear() === y && date.getMonth() === m - 1 && date.getDate() === d ? date : null;
+  }
+  function validateBackup(data) {
+    const fail = field => { throw new Error('Backup inválido: ' + field); };
+    // Reject keys that could change object prototypes in legacy merge code.
+    JSON.stringify(data, (key, value) => {
+      if (['__proto__', 'constructor', 'prototype'].includes(key)) fail('chave não permitida');
+      return value;
+    });
+    if (!object(data) || !object(data.boardState) || !Array.isArray(data.clients)) fail('quadro e lista de cartões');
+    const board = data.boardState;
+    if (!object(board.columns) || !Array.isArray(board.columnOrder)) fail('colunas');
+    const strings = list => Array.isArray(list) && list.every(v => typeof v === 'string');
+    if (!strings(board.columnOrder) || new Set(board.columnOrder).size !== board.columnOrder.length ||
+        board.columnOrder.some(id => !Object.hasOwn(board.columns, id)) ||
+        Object.keys(board.columns).some(id => !board.columnOrder.includes(id))) fail('ordem das colunas');
+    for (const [id, col] of Object.entries(board.columns)) {
+      if (!object(col) || typeof col.title !== 'string' || (col.id !== undefined && col.id !== id) ||
+          (col.color !== undefined && typeof col.color !== 'string')) fail('coluna ' + id);
+    }
+    for (const field of ['categories','teamMembers','activityOptions','durationOptions']) {
+      if (board[field] !== undefined && !strings(board[field])) fail(field);
+    }
+    if (board.columnWidths !== undefined && (!object(board.columnWidths) || Object.values(board.columnWidths).some(v => !Number.isFinite(v) || v <= 0))) fail('larguras');
+    if (board.columnsLocked !== undefined && typeof board.columnsLocked !== 'boolean') fail('bloqueio de colunas');
+    const ids = new Set();
+    for (const card of data.clients) {
+      if (!object(card) || typeof card.id !== 'string' || !card.id || ids.has(card.id)) fail('identificador de cartão');
+      ids.add(card.id);
+      if (typeof card.name !== 'string' || typeof card.columnId !== 'string' || !Object.hasOwn(board.columns, card.columnId)) fail('nome ou coluna do cartão ' + card.id);
+      for (const field of ['email','phone','category','assignedTo','address','activity','deadlineDate','deadlineTime','duration','link','createdAt','lastUpdated','googleCalendarEventId','valueKind']) {
+        if (card[field] !== undefined && typeof card[field] !== 'string') fail(field + ' no cartão ' + card.id);
+      }
+      if (card.rating !== undefined && (!Number.isInteger(card.rating) || card.rating < 0 || card.rating > 5)) fail('importância');
+      for (const field of ['value','order']) if (card[field] !== undefined && !Number.isFinite(card[field])) fail(field);
+      if (card.isPulsing !== undefined && typeof card.isPulsing !== 'boolean') fail('pulso');
+      if (card.deadlineDate && !deadlineDate(card)) fail('prazo do cartão ' + card.id);
+      if (card.deadlineTime && !card.deadlineDate) fail('horário sem data');
+      if (card.notes !== undefined && (!Array.isArray(card.notes) || card.notes.some(n => !object(n) || typeof n.text !== 'string' || (n.id !== undefined && typeof n.id !== 'string') || (n.timestamp !== undefined && typeof n.timestamp !== 'string')))) fail('anotações');
+      const noteIds = (card.notes || []).filter(n => n.id !== undefined).map(n => n.id);
+      if (new Set(noteIds).size !== noteIds.length) fail('identificadores de anotações');
+    }
+    if (data.logs !== undefined && (!Array.isArray(data.logs) || data.logs.some(l => !object(l) || typeof l.id !== 'string'))) fail('histórico');
+    const logIds = new Set();
+    for (const log of data.logs || []) {
+      if (logIds.has(log.id)) fail('identificadores do histórico');
+      logIds.add(log.id);
+      for (const field of ['timestamp','kind','action','cardName','title']) if (log[field] !== undefined && typeof log[field] !== 'string') fail('histórico: ' + field);
+      if (log.changes !== undefined && (!Array.isArray(log.changes) || log.changes.some(ch => !object(ch) || typeof ch.field !== 'string'))) fail('alterações do histórico');
+    }
+    return data;
+  }
+  class DraftJournal {
+    constructor(storage, scope, id) {
+      this.storage = storage;
+      this.prefix = 'kanban-pending-v1:' + JSON.stringify(scope) + ':';
+      this.key = this.prefix + id;
+    }
+    save(items) {
+      if (!items.length) { this.storage.removeItem(this.key); return; }
+      this.storage.setItem(this.key, JSON.stringify({ version: 1, updatedAt: new Date().toISOString(), items }));
+    }
+    list() {
+      const records = [];
+      for (let i = 0; i < this.storage.length; i++) {
+        const key = this.storage.key(i);
+        if (!key?.startsWith(this.prefix)) continue;
+        const raw = this.storage.getItem(key);
+        let value;
+        try { value = JSON.parse(raw); } catch { records.push({key, raw, error:'Cópia ilegível; baixe o arquivo antes de descartar.'}); continue; }
+        if (value?.version !== 1 || !Array.isArray(value.items) || value.items.some(item => !object(item) || !object(item.base) || !object(item.desired))) {
+          records.push({key, raw, error:'Formato desconhecido; baixe o arquivo antes de descartar.'}); continue;
+        }
+        if (value.items.length) records.push({ key, raw, updatedAt:value.updatedAt, items:value.items });
+      }
+      return records;
+    }
+    remove(record) {
+      // Another tab may have updated the same record since the recovery prompt.
+      if (this.storage.getItem(record.key) !== record.raw) return false;
+      this.storage.removeItem(record.key);
+      return true;
+    }
+  }
   function conflict(path) {
     const error = new Error('Não foi possível combinar alterações em ' + path + '. As alterações pendentes continuam nesta sessão.');
     error.code = 'conflict';
@@ -47,14 +138,15 @@
     return result;
   }
   class SaveQueue {
-    constructor({ persist, onState = () => {}, onSaved = () => {}, delay = 400 }) {
-      Object.assign(this, { persist, onState, onSaved, delay });
+    constructor({ persist, onState = () => {}, onSaved = () => {}, onChange = () => {}, delay = 400 }) {
+      Object.assign(this, { persist, onState, onSaved, onChange, delay });
       this.items = [];
       this.running = false;
       this.error = null;
     }
     enqueue(change) {
       this.items.push(change);
+      this.onChange(this.items);
       this.onState(this.error ? 'error' : 'pending', this.error);
       clearTimeout(this.timer);
       if (!this.error) this.timer = setTimeout(() => this.flush(), this.delay);
@@ -70,6 +162,7 @@
           this.onState('saving');
           const saved = await this.persist(batch);
           this.items.splice(0, batch.length);
+          this.onChange(this.items);
           if (!this.items.length) this.onSaved(saved);
         }
         this.onState('saved');
@@ -80,8 +173,14 @@
         this.running = false;
       }
     }
-    discard() { clearTimeout(this.timer); this.items = []; this.error = null; }
+    restore(items) {
+      if (this.running || this.items.length) throw new Error('Salve as alterações atuais antes de recuperar outra cópia.');
+      this.items = items.slice();
+      this.onChange(this.items);
+      this.onState('pending');
+    }
+    discard() { clearTimeout(this.timer); this.items = []; this.error = null; this.onChange(this.items); }
   }
-  root.KanbanSync = { merge, apply, SaveQueue };
+  root.KanbanSync = { merge, apply, SaveQueue, deadlineDate, validateBackup, DraftJournal };
   if (typeof module !== 'undefined') module.exports = root.KanbanSync;
 })(typeof window === 'undefined' ? globalThis : window);
