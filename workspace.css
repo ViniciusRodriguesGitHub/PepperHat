@@ -109,8 +109,11 @@ button,select,a,input,textarea { touch-action:manipulation; }
 .card-compact .card-title { flex:1; min-width:0; }
 .card-compact .card-deadline { flex:none; margin-left:auto; white-space:nowrap; }
 .card-date-group,.card-group-plain { display:flex; flex-direction:column; gap:4px; min-width:0; }
-.card-date-group { border:1px solid #aabdc5; border-radius:6px; padding:3px; }
+.card-date-group { border:1px solid #89aab9; border-radius:6px; padding:3px; background:#bdd6e0; }
+.card-date-group:nth-child(even) { border-color:#c4ab7d; background:#f7ead1; }
 .card-group-label { font-size:10px; color:var(--muted); }
+.card-date-group .card-group-label { color:#244957; }
+.card-date-group:nth-child(even) .card-group-label { color:#68502a; }
 .task-card .card-recent-label { color:#235e50; font-size:10px; font-weight:600; }
 .pulse-controls { display:flex; align-items:center; flex-wrap:wrap; gap:2px 4px; }
 .pulse-caption { font-size:10px; color:var(--muted); }
