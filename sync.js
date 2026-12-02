@@ -5,6 +5,36 @@
   const canonical = value => JSON.stringify(value, (_, item) => object(item)
     ? Object.fromEntries(Object.keys(item).sort().map(key => [key, item[key]])) : item);
   const equal = (a, b) => a === b || canonical(a) === canonical(b);
+  function prepareFirestoreData(value, path = 'documento') {
+    if (value === undefined) {
+      const error = new Error('Valor indefinido em ' + path);
+      error.code = 'invalid-argument';
+      throw error;
+    }
+    if (Array.isArray(value)) return Array.from(value,(item,index)=>prepareFirestoreData(item,path+'['+index+']'));
+    if (value && typeof value === 'object') {
+      const prototype = Object.getPrototypeOf(value);
+      if (prototype === null || prototype.constructor?.name === 'Object') {
+        return Object.fromEntries(Object.entries(value).filter(([,item])=>item !== undefined).map(([key,item])=>[key,prepareFirestoreData(item,path+'/'+key)]));
+      }
+    }
+    return value;
+  }
+  function saveErrorMessage(error) {
+    if (!error) return '';
+    if (error.code === 'conflict') return error.message;
+    const code = String(error.code || 'erro-interno').replace(/^firestore\//,'');
+    const messages = {
+      'invalid-argument':'O salvamento foi recusado por um campo com formato inválido.',
+      'permission-denied':'O acesso para salvar este quadro foi recusado. Confira a conta e o modo Pessoal/Colaborativo.',
+      'unauthenticated':'Sua sessão de acesso precisa ser renovada. Baixe a cópia pendente antes de entrar novamente.',
+      'unavailable':'Não foi possível conectar ao banco de dados. Tente salvar novamente.',
+      'deadline-exceeded':'O banco de dados demorou para responder. Tente salvar novamente.',
+      'resource-exhausted':'O banco de dados atingiu um limite de uso ou capacidade.',
+      'aborted':'A transação não pôde ser concluída. Tente salvar novamente.'
+    };
+    return `${messages[code] || 'Não foi possível concluir o salvamento.'} Código: ${code}. Suas alterações pendentes foram preservadas nesta sessão.`;
+  }
   function isArchived(card) { return !!card.archivedAt || card.columnId === 'arquivados'; }
   function isOverdue(card, now = Date.now()) {
     const deadline = deadlineDate(card);
@@ -251,6 +281,6 @@
     }
     discard() { clearTimeout(this.timer); this.items = []; this.error = null; this.onChange(this.items); }
   }
-  root.KanbanSync = { merge, apply, SaveQueue, deadlineDate, validateBackup, DraftJournal, resolveCard, linkCustomer, validateCustomer, isArchived, isOverdue, archiveCard, restoreCard, preserveArchivedColumns, removeColumn };
+  root.KanbanSync = { merge, apply, SaveQueue, deadlineDate, validateBackup, DraftJournal, resolveCard, linkCustomer, validateCustomer, isArchived, isOverdue, archiveCard, restoreCard, preserveArchivedColumns, removeColumn, prepareFirestoreData, saveErrorMessage };
   if (typeof module !== 'undefined') module.exports = root.KanbanSync;
 })(typeof window === 'undefined' ? globalThis : window);

@@ -483,7 +483,7 @@
                 const snapshot = await transaction.get(ref);
                 const stored = snapshot.exists() ? snapshot.data() : {};
                 const remote = { ...stored, board: normalizeBoard(stored.board), clients: stored.clients || [], logs: stored.logs || [] };
-                const merged = KanbanSync.apply(remote, changes);
+                const merged = KanbanSync.prepareFirestoreData(KanbanSync.apply(remote, changes));
                 merged.lastUpdated = new Date().toISOString();
                 transaction.set(ref, merged);
                 return merged;
@@ -492,7 +492,7 @@
             onState: (state, error) => {
                 if (!mountedRef.current) return;
                 setSaveStatus(state);
-                setSaveError(error ? (error.code === 'conflict' ? error.message : 'Não foi possível salvar. Suas alterações continuam nesta sessão. Confira a conexão e tente novamente.') : '');
+                setSaveError(KanbanSync.saveErrorMessage(error));
             },
             onSaved: data => {
                 if (recoverySourceRef.current) {
@@ -1910,7 +1910,7 @@
                                             const before = oldCard[field];
                                             const after = newData[field];
                                             if (JSON.stringify(before) !== JSON.stringify(after)) {
-                                                changes.push({ field, before, after });
+                                                changes.push({ field, ...(before !== undefined ? {before} : {}), ...(after !== undefined ? {after} : {}) });
                                             }
                                         });
                                         if (changes.length > 0) {
