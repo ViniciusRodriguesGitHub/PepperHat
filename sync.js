@@ -5,6 +5,26 @@
   const canonical = value => JSON.stringify(value, (_, item) => object(item)
     ? Object.fromEntries(Object.keys(item).sort().map(key => [key, item[key]])) : item);
   const equal = (a, b) => a === b || canonical(a) === canonical(b);
+  const contactFields = ['email','phone','address'];
+  function resolveCard(card, customers = []) {
+    const customer = card.customerId && customers.find(c => c.id === card.customerId);
+    if (!customer) return card;
+    const result = { ...card, customerName:customer.name };
+    for (const field of contactFields) result[field] = customer[field] || '';
+    if (customer.lastUpdated && (!card.lastUpdated || customer.lastUpdated > card.lastUpdated)) result.lastUpdated = customer.lastUpdated;
+    return result;
+  }
+  function linkCustomer(card, customerId, customers) {
+    if (customerId && !customers.some(c => c.id === customerId)) throw new Error('Este cliente não está mais disponível no quadro.');
+    return { ...card, customerId:customerId || '' };
+  }
+  function validateCustomer(customer) {
+    if (!object(customer) || typeof customer.id !== 'string' || !customer.id || typeof customer.name !== 'string' || !customer.name.trim()) throw new Error('Cliente inválido: nome e identificador são obrigatórios.');
+    for (const field of [...contactFields,'createdAt','lastUpdated']) {
+      if (customer[field] !== undefined && typeof customer[field] !== 'string') throw new Error('Cliente inválido: ' + field);
+    }
+    return customer;
+  }
   function deadlineDate(card) {
     if (!/^\d{4}-\d{2}-\d{2}$/.test(card.deadlineDate || '')) return null;
     const [y, m, d] = card.deadlineDate.split('-').map(Number);
@@ -38,9 +58,18 @@
     if (board.columnWidths !== undefined && (!object(board.columnWidths) || Object.values(board.columnWidths).some(v => !Number.isFinite(v) || v <= 0))) fail('larguras');
     if (board.columnsLocked !== undefined && typeof board.columnsLocked !== 'boolean') fail('bloqueio de colunas');
     const ids = new Set();
+    const customerIds = new Set();
+    if (board.customers !== undefined && !Array.isArray(board.customers)) fail('cadastro de clientes');
+    for (const customer of board.customers || []) {
+      validateCustomer(customer);
+      if (customerIds.has(customer.id)) fail('identificadores de clientes');
+      customerIds.add(customer.id);
+    }
     for (const card of data.clients) {
       if (!object(card) || typeof card.id !== 'string' || !card.id || ids.has(card.id)) fail('identificador de cartão');
       ids.add(card.id);
+      if (card.customerId !== undefined && typeof card.customerId !== 'string') fail('vínculo do cliente');
+      if (card.customerId && !customerIds.has(card.customerId)) fail('cliente ausente no cartão ' + card.id);
       if (typeof card.name !== 'string' || typeof card.columnId !== 'string' || !Object.hasOwn(board.columns, card.columnId)) fail('nome ou coluna do cartão ' + card.id);
       for (const field of ['email','phone','category','assignedTo','address','activity','deadlineDate','deadlineTime','duration','link','createdAt','lastUpdated','googleCalendarEventId','valueKind']) {
         if (card[field] !== undefined && typeof card[field] !== 'string') fail(field + ' no cartão ' + card.id);
@@ -142,6 +171,8 @@
     }
     const removed = Object.keys(remote.board?.columns || {}).filter(id => !result.board?.columns?.[id]);
     if ((result.clients || []).some(card => removed.includes(card.columnId))) conflict('coluna com novos cartões');
+    const customerIds = new Set((result.board?.customers || []).map(c => c.id));
+    if ((result.clients || []).some(card => card.customerId && !customerIds.has(card.customerId))) conflict('cliente vinculado a cartões');
     return result;
   }
   class SaveQueue {
@@ -188,6 +219,6 @@
     }
     discard() { clearTimeout(this.timer); this.items = []; this.error = null; this.onChange(this.items); }
   }
-  root.KanbanSync = { merge, apply, SaveQueue, deadlineDate, validateBackup, DraftJournal };
+  root.KanbanSync = { merge, apply, SaveQueue, deadlineDate, validateBackup, DraftJournal, resolveCard, linkCustomer, validateCustomer };
   if (typeof module !== 'undefined') module.exports = root.KanbanSync;
 })(typeof window === 'undefined' ? globalThis : window);

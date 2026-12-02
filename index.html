@@ -112,6 +112,7 @@
 
       const defaultBoardState = {
         columns: {},
+        customers: [],
         columnOrder: [],
         columnWidths: {},
         categories: [],
@@ -364,6 +365,8 @@
       function KanbanBoard({ user, projectId, storageMode, onSwitchMode, onBack }) {
       const [boardState, setBoardState] = useState(defaultBoardState);
       const [clients, setClients] = useState([]);
+      const customers = boardState.customers || [];
+      const resolvedClients = useMemo(() => clients.map(card=>KanbanSync.resolveCard(card, customers)), [clients,customers]);
       const [logs, setLogs] = useState([]);
       const [pageTitle, setPageTitle] = useState('Pepper Hat Funil');
       const [saveStatus, setSaveStatus] = useState('loading');
@@ -445,7 +448,7 @@
         };
 
         const [uiState, setUiState] = useState({
-            newClient: { name: '', email: '', phone: '', notes: [], rating: 4, category: '', assignedTo: '', address: '', activity: '', deadlineDate: '', deadlineTime: '', duration: '', columnId: '', isPulsing: true, link: '', value: 0, valueKind: 'receita' },
+            newClient: { name: '', email: '', phone: '', notes: [], customerId: '', rating: 4, category: '', assignedTo: '', address: '', activity: '', deadlineDate: '', deadlineTime: '', duration: '', columnId: '', isPulsing: true, link: '', value: 0, valueKind: 'receita' },
             newCategory: '', newColumnName: '', newTeamMemberName: ''
         });
 
@@ -542,6 +545,25 @@
             if (data.logs) setLogs(data.logs);
             queueRef.current.enqueue({ base, desired: data });
             return true;
+        };
+        const saveCustomer = (data, baseData) => {
+            try {
+                const now = new Date().toISOString();
+                const id = baseData?.id || uid();
+                const fields = Object.fromEntries(['name','email','phone','address'].map(field=>[field,String(data[field] || '').trim()]));
+                let customer = { ...(baseData || {}), ...fields, id, lastUpdated:now };
+                KanbanSync.validateCustomer(customer);
+                const currentCustomers = (localRef.current.board.customers || []);
+                if (baseData?.id) {
+                    const current = currentCustomers.find(c=>c.id === id);
+                    if (!current) throw new Error('Este cliente não está mais disponível. Confira o cadastro antes de salvar.');
+                    customer = KanbanSync.merge(baseData, customer, current, 'cliente');
+                } else customer.createdAt = now;
+                const next = baseData?.id ? currentCustomers.map(c=>c.id === id ? customer : c) : [...currentCustomers, customer];
+                const log = { id:uid(), timestamp:now, kind:'customer', action:baseData?.id ? 'edit' : 'create', title:customer.name };
+                if (!triggerSave({board:{...localRef.current.board,customers:next}, logs:[...localRef.current.logs,log]})) return false;
+                return customer;
+            } catch (error) { notify(error.message, 'error'); return false; }
         };
         const recoverDraft = record => {
             try {
@@ -872,7 +894,7 @@
                     const d = JSON.parse(ev.target.result);
                     KanbanSync.validateBackup(d);
                     requestConfirmation('Importar Backup', 'Isso substituirá todos os dados atuais na nuvem. Deseja continuar?', () => {
-                        if (triggerSave({ board: d.boardState, clients: d.clients, ...(d.logs ? {logs:d.logs} : {}) })) {
+                        if (triggerSave({ board: {...d.boardState,customers:d.boardState.customers || (localRef.current.board.customers || [])}, clients: d.clients, ...(d.logs ? {logs:d.logs} : {}) })) {
                             importPendingRef.current = true;
                             notify('Importação pendente de confirmação do salvamento.');
                         }
@@ -911,13 +933,14 @@
         };
 
         const exportToGoogleSheets = () => {
-            const headers = ['Nome', 'Email', 'Telefone', 'Categoria', 'Responsável', 'Classificação', 'Coluna', 'Anotações', 'Criado Em', 'Atualizado Em', 'Endereço', 'Atividade', 'Prazo Data', 'Prazo Hora', 'Duração', 'Link'];
-            const csv = [headers.join(','), ...clients.map(c => [
-                `"${c.name||''}"`, `"${c.email||''}"`, `"${c.phone||''}"`, `"${c.category||''}"`, `"${c.assignedTo||''}"`,
-                c.rating||0, `"${boardState.columns[c.columnId]?.title || c.columnId}"`, `"${(c.notes||[]).map(n=>n.text).join('|')}"`,
-                `"${new Date(c.createdAt).toLocaleDateString()}"`, `"${new Date(c.lastUpdated).toLocaleDateString()}"`,
-                `"${c.address||''}"`, `"${c.activity||''}"`, `"${c.deadlineDate||''}"`, `"${c.deadlineTime||''}"`, `"${c.duration||''}"`, `"${c.link||''}"`
-            ].join(','))].join('\n');
+            const headers = ['Nome', 'Email', 'Telefone', 'Categoria', 'Responsável', 'Importância', 'Coluna', 'Anotações', 'Criado Em', 'Atualizado Em', 'Endereço', 'Atividade', 'Prazo Data', 'Prazo Hora', 'Duração', 'Link', 'Cliente'];
+            const cell = value => `"${String(value ?? '').replaceAll('"','""')}"`;
+            const csv = [headers.map(cell).join(','), ...clients.map(raw => { const c = KanbanSync.resolveCard(raw, (localRef.current.board.customers || [])); return [
+                c.name, c.email, c.phone, c.category, c.assignedTo,
+                c.rating||0, boardState.columns[c.columnId]?.title || c.columnId, (c.notes||[]).map(n=>n.text).join('|'),
+                new Date(c.createdAt).toLocaleDateString(), new Date(c.lastUpdated).toLocaleDateString(),
+                c.address, c.activity, c.deadlineDate, c.deadlineTime, c.duration, c.link, c.customerName
+            ].map(cell).join(',')})].join('\n');
             const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
             const url = URL.createObjectURL(blob);
             const a = document.createElement('a');
@@ -939,9 +962,10 @@
                 lastUpdated: c.lastUpdated,
                 eventId: c.googleCalendarEventId,
                 deadline: c.deadlineDate,
-                time: c.deadlineTime
+                time: c.deadlineTime,
+                contact: KanbanSync.resolveCard(c, customers)
             })));
-        }, []);
+        }, [customers]);
         const resetGoogleCalendarAuth = useCallback(() => {
             const token = gapi?.client?.getToken?.()?.access_token;
             if (token && window.google?.accounts?.oauth2?.revoke) {
@@ -1098,7 +1122,8 @@
                 let synced = 0;
                 let errors = 0;
 
-                for (const card of cardsWithDeadline) {
+                for (const rawCard of cardsWithDeadline) {
+                    const card = KanbanSync.resolveCard(rawCard, (localRef.current.board.customers || []));
                     try {
                         const startDateTime = KanbanSync.deadlineDate(card);
                         if (!startDateTime) throw new Error('Prazo inválido');
@@ -1379,12 +1404,12 @@
 
         const cardsByColumn = useMemo(() => {
             const query = searchTerm.trim().toLowerCase();
-            const visible = clients
+            const visible = resolvedClients
                                 .filter(c => !filterCategory || c.category === filterCategory)
                                 .filter(c => !filterMember || c.assignedTo === filterMember)
                                 .filter(c => !filterActivity || c.activity === filterActivity)
                                 .filter(c => !filterDuration || c.duration === filterDuration)
-                                .filter(c => !query || (c.name||'').toLowerCase().includes(query) || (c.address||'').toLowerCase().includes(query) || (c.notes||[]).some(n => String(n.text || '').toLowerCase().includes(query)))
+                                .filter(c => !query || (c.name||'').toLowerCase().includes(query) || (c.address||'').toLowerCase().includes(query) || (c.customerName||'').toLowerCase().includes(query) || (c.phone||'').includes(query) || (c.email||'').toLowerCase().includes(query) || (c.notes||[]).some(n => String(n.text || '').toLowerCase().includes(query)))
                                 .sort((a, b) => {
                                     const aHas = !!a.deadlineDate;
                                     const bHas = !!b.deadlineDate;
@@ -1403,7 +1428,7 @@
                 groups.get(card.columnId).push(card);
             }
             return groups;
-        }, [clients, filterCategory, filterMember, filterActivity, filterDuration, searchTerm]);
+        }, [resolvedClients, filterCategory, filterMember, filterActivity, filterDuration, searchTerm]);
 
         const columnTotals = useMemo(() => {
             const counts = new Map();
@@ -1546,14 +1571,14 @@
 
         <div className={`workspace-toolbar flex flex-wrap gap-2 mb-4 items-center bg-white p-2 rounded shadow-sm shrink-0 ${showFilters ? 'filters-open' : ''}`}>
                     <div className="flex bg-gray-100 rounded p-1">
-                        {['kanban', 'calendar', 'list', 'logs'].map(v => <button key={v} aria-pressed={currentView===v} onClick={()=>setCurrentView(v)} className={`px-3 py-1 rounded text-sm ${currentView===v ? 'bg-white shadow font-bold' : 'text-gray-500'}`}>{{kanban:'Quadro',calendar:'Calendário',list:'Lista',logs:'Histórico'}[v]}</button>)}
+                        {['kanban', 'calendar', 'list', 'customers', 'logs'].map(v => <button key={v} aria-pressed={currentView===v} onClick={()=>setCurrentView(v)} className={`px-3 py-1 rounded text-sm ${currentView===v ? 'bg-white shadow font-bold' : 'text-gray-500'}`}>{{kanban:'Quadro',calendar:'Calendário',list:'Lista',customers:'Clientes',logs:'Histórico'}[v]}</button>)}
                     </div>
                     <button className="filter-toggle" aria-expanded={showFilters} onClick={()=>setShowFilters(!showFilters)}>Filtros{[filterCategory,filterMember,filterActivity,filterDuration].filter(Boolean).length ? ` (${[filterCategory,filterMember,filterActivity,filterDuration].filter(Boolean).length})` : ''}</button>
                     <button onClick={()=>setCompactCards(!compactCards)} className="text-sm bg-gray-100 px-3 py-1 rounded hover:bg-gray-200">{compactCards ? 'Expandir' : 'Compactar'}</button>
                     <label className="text-xs">Agrupar por <select aria-label="Agrupamento dos cartões" value={cardGrouping} onChange={e=>{setCardGrouping(e.target.value);try{localStorage.setItem('kanban-card-grouping',e.target.value);}catch{}}}><option value="none">Sem agrupamento</option><option value="day">Dia do prazo</option><option value="week">Semana do prazo</option></select></label>
                     <div className="pulse-controls">
                         <button type="button" className="text-sm bg-gray-100 px-3 py-1 rounded" aria-pressed={pulseEnabled} aria-describedby="pulse-explanation" onClick={()=>{setPulseEnabled(!pulseEnabled);try{localStorage.setItem('kanban-card-pulse',pulseEnabled?'off':'on');}catch{}}}>{pulseEnabled ? 'Pausar pulso' : 'Ativar pulso'}</button>
-                        <span id="pulse-explanation" className="pulse-caption">{pulseEnabled ? `${clients.filter(c=>getCardSignals(c,Math.max(cardClock,Date.now())).isRecent).length} recentes · 48h` : 'Pulso pausado'}{pulseEnabled && <span className="pulse-reduced-note"> · movimento reduzido: sinal fixo</span>}</span>
+                        <span id="pulse-explanation" className="pulse-caption">{pulseEnabled ? `${resolvedClients.filter(c=>getCardSignals(c,Math.max(cardClock,Date.now())).isRecent).length} recentes · 48h` : 'Pulso pausado'}{pulseEnabled && <span className="pulse-reduced-note"> · movimento reduzido: sinal fixo</span>}</span>
                     </div>
                     {currentView === 'kanban' && <button className="organize-columns text-sm bg-gray-100 px-3 py-1 rounded" aria-pressed={editingColumns} onClick={()=>setEditingColumns(!editingColumns)}>{editingColumns ? 'Concluir organização' : 'Organizar colunas'}</button>}
 
@@ -1715,7 +1740,7 @@
                                                 onClick={()=>{setEditingCardId(c.id); setShowAddCard(true);}} />
                                         ))}</div>))}
 
-                                        <button onClick={()=>{setUiState(s=>({...s, newClient:{...s.newClient, columnId: colId}})); setEditingCardId(null); setShowAddCard(true);}} className="w-full py-2 border-2 border-dashed border-gray-300 text-gray-500 rounded hover:bg-white hover:border-teal-400 transition-colors">+ Novo</button>
+                                        <button onClick={()=>{setUiState(s=>({...s, newClient:{...s.newClient, customerId:'', columnId: colId}})); setEditingCardId(null); setShowAddCard(true);}} className="w-full py-2 border-2 border-dashed border-gray-300 text-gray-500 rounded hover:bg-white hover:border-teal-400 transition-colors">+ Novo</button>
                                     </div>
 
                                     <div onMouseDown={e => { resizingRef.current = { isResizing: true, colId: colId, startX: e.clientX, startW: width, baseBoard: localRef.current.board }; e.preventDefault(); }}
@@ -1728,9 +1753,14 @@
 
                 {(currentView === 'calendar' || currentView === 'list') && (
                     <div className="bg-white rounded-xl shadow p-6 h-full overflow-auto">
-                        <CalendarDisplay clients={clients} view={currentView} selectedDate={selectedDate} setSelectedDate={setSelectedDate} setEditingCardId={(id)=>{setEditingCardId(id); setShowAddCard(true);}} filters={{filterCategory, searchTerm}} />
+                        <CalendarDisplay clients={resolvedClients} view={currentView} selectedDate={selectedDate} setSelectedDate={setSelectedDate} setEditingCardId={(id)=>{setEditingCardId(id); setShowAddCard(true);}} filters={{filterCategory, searchTerm}} />
                     </div>
                 )}
+                {currentView === 'customers' && <CustomerDirectory customers={customers} cards={resolvedClients} columns={boardState.columns}
+                    onSave={saveCustomer}
+                    onOpenCard={id=>{setEditingCardId(id);setShowAddCard(true);}}
+                    canCreateCard={!!getDefaultColumnId()}
+                    onCreateCard={customerId=>{setUiState(s=>({...s,newClient:{...s.newClient,customerId,columnId:getDefaultColumnId()}}));setEditingCardId(null);setShowAddCard(true);}} />}
 
                 {currentView === 'logs' && (
                     <div className="bg-white rounded-xl shadow p-4 h-full overflow-auto text-xs leading-tight">
@@ -1747,7 +1777,7 @@
                                 const min   = String(d.getMinutes()).padStart(2,'0');
                                 const sec   = String(d.getSeconds()).padStart(2,'0');
                                 const ts = `${dia}/${mes} ${hora}:${min}:${sec}`;
-                                const kindLabel = entry.kind === 'column' ? 'COLUNA' : 'CARD';
+                                const kindLabel = entry.kind === 'column' ? 'COLUNA' : entry.kind === 'customer' ? 'CLIENTE' : 'CARD';
                                 return (
                                     <div key={entry.id || idx} className="border-b border-gray-100 pb-1 last:border-b-0">
                                         <div className="text-[11px] text-gray-700">
@@ -1787,14 +1817,16 @@
                         <div role="dialog" aria-modal="true" aria-labelledby="card-form-title" className="bg-white rounded-xl shadow-2xl w-full p-3 sm:p-4 md:p-6 max-h-[90vh] overflow-y-auto" style={{ maxWidth: 'min(700px, calc(100vw - 1rem))' }}>
                             <div className="flex justify-between mb-4"><h2 id="card-form-title" className="text-2xl font-bold">{editingCardId ? 'Editar cartão' : 'Novo cartão'}</h2><button aria-label="Fechar edição do cartão" onClick={()=>setShowAddCard(false)}>✕</button></div>
                             <CardForm
-                                columns={getColumns()}
+                                columns={getColumns()} customers={customers} onSaveCustomer={saveCustomer}
                                 initialData={editingCardId ? clients.find(c=>c.id===editingCardId) : uiState.newClient}
                                 categories={boardState.categories} teamMembers={boardState.teamMembers} activityOptions={boardState.activityOptions} durationOptions={boardState.durationOptions}
                                 onManageCategories={()=>setShowManageCategories(true)}
                                 onManageMembers={()=>setShowManageMembers(true)}
                                 onSave={(data, baseData) => {
                                     const nowIso = new Date().toISOString();
-                                    let newData = { ...data, lastUpdated: nowIso };
+                                    let newData;
+                                    try { newData = { ...KanbanSync.linkCustomer(data, data.customerId, (localRef.current.board.customers || [])), lastUpdated: nowIso }; }
+                                    catch (error) { notify(error.message, 'error'); return; }
                                     if (editingCardId) {
                                         const current = localRef.current.clients.find(c=>c.id===editingCardId);
                                         if (!current) { notify('Este cartão foi excluído em outra sessão. Feche o formulário e confira o quadro.', 'error'); return; }
@@ -1803,7 +1835,7 @@
                                     }
                                     if(editingCardId) {
                                         const oldCard = clients.find(c => c.id === editingCardId) || {};
-                                        const trackedFields = ['name','email','phone','category','assignedTo','address','activity','deadlineDate','deadlineTime','duration','rating','link','columnId','value'];
+                                        const trackedFields = ['name','customerId','email','phone','category','assignedTo','address','activity','deadlineDate','deadlineTime','duration','rating','link','columnId','value'];
                                         const changes = [];
                                         trackedFields.forEach(field => {
                                             const before = oldCard[field];
@@ -2172,7 +2204,64 @@
           return recognition;
       }
 
-      function CardForm({ initialData, columns = [], categories, teamMembers, activityOptions, durationOptions, onSave, onDelete, onManageCategories = () => {}, onManageMembers = () => {} }) {
+      function CustomerEditor({ initialData, onSave, onDone, onCancel }) {
+          const original = useRef(initialData);
+          const [draft,setDraft] = useState(()=>({name:'',email:'',phone:'',address:'',...initialData}));
+          const [error,setError] = useState('');
+          return <fieldset className="customer-editor">
+              <legend>{initialData?.id ? 'Editar cliente' : 'Cadastrar cliente'}</legend>
+              {error && <p role="alert" className="text-red-700">{error}</p>}
+              {['name','email','phone','address'].map(field=><label className="field-label" key={field}>
+                  {{name:'Nome do cliente',email:'E-mail do cliente',phone:'Telefone do cliente',address:'Endereço do cliente'}[field]}
+                  <input aria-label={{name:'Nome do cliente',email:'E-mail do cliente',phone:'Telefone do cliente',address:'Endereço do cliente'}[field]}
+                      value={draft[field] || ''} onChange={e=>setDraft(d=>({...d,[field]:e.target.value}))} autoComplete="off" />
+              </label>)}
+              <div className="customer-actions">
+                  <button type="button" onClick={()=>{
+                      if (!draft.name.trim()) {setError('Preencha o nome do cliente.');return;}
+                      const saved = onSave(draft,original.current);
+                      if (saved) {setError('');onDone(saved);} else setError('Não foi possível salvar o cliente. Confira o aviso do quadro.');
+                  }}>Salvar cliente</button>
+                  {onCancel && <button type="button" onClick={onCancel}>Cancelar edição do cliente</button>}
+              </div>
+          </fieldset>;
+      }
+
+      function CustomerDirectory({ customers, cards, columns, onSave, onOpenCard, onCreateCard, canCreateCard }) {
+          const [query,setQuery] = useState('');
+          const [selectedId,setSelectedId] = useState(customers[0]?.id || '');
+          const [revision,setRevision] = useState(0);
+          const selected = customers.find(c=>c.id === selectedId);
+          const linked = cards.filter(c=>c.customerId === selectedId && selectedId);
+          const visible = customers.filter(c=>[c.name,c.email,c.phone].some(v=>(v||'').toLowerCase().includes(query.toLowerCase().trim())));
+          return <section className="customer-directory" aria-label="Cadastro de clientes">
+              <div className="customer-list">
+                  <h2>Clientes</h2>
+                  <label className="field-label">Buscar cliente<input aria-label="Buscar cliente" value={query} onChange={e=>setQuery(e.target.value)} /></label>
+                  <button type="button" onClick={()=>{setSelectedId('');setRevision(r=>r+1);}}>Novo cliente</button>
+                  {!visible.length && <p>Nenhum cliente encontrado.</p>}
+                  {visible.map(customer=><button type="button" className="customer-list-item" key={customer.id} aria-pressed={selectedId === customer.id} onClick={()=>{setSelectedId(customer.id);setRevision(r=>r+1);}}>
+                      <strong>{customer.name}</strong><span>{customer.phone || customer.email || 'Sem contato informado'}</span>
+                      <span>{cards.filter(c=>c.customerId === customer.id).length} cartões</span>
+                  </button>)}
+              </div>
+              <div className="customer-details">
+                  <CustomerEditor key={`${selectedId}/${revision}`} initialData={selected} onSave={onSave} onDone={customer=>{setSelectedId(customer.id);setRevision(r=>r+1);}} />
+                  {selected && <div className="customer-card-list">
+                      <h3>Cartões de {selected.name}</h3>
+                      <button type="button" disabled={!canCreateCard} onClick={()=>onCreateCard(selected.id)}>Novo cartão para este cliente</button>
+                      {!canCreateCard && <p>Crie uma coluna no quadro para adicionar cartões.</p>}
+                      {!linked.length && <p>Nenhum cartão vinculado.</p>}
+                      {linked.map(card=><button type="button" key={card.id} onClick={()=>onOpenCard(card.id)}>
+                          <strong>{card.name}</strong><span>{columns[card.columnId]?.title || card.columnId}{card.deadlineDate ? ` · ${KanbanSync.deadlineDate(card)?.toLocaleString('pt-BR') || card.deadlineDate}` : ''}</span>
+                          {(card.notes || []).length > 0 && <span>Última anotação: {card.notes.at(-1).text}</span>}
+                      </button>)}
+                  </div>}
+              </div>
+          </section>;
+      }
+
+      function CardForm({ initialData, customers = [], onSaveCustomer, columns = [], categories, teamMembers, activityOptions, durationOptions, onSave, onDelete, onManageCategories = () => {}, onManageMembers = () => {} }) {
           const normalizeInitialData = (d) => {
               const v = Number(d?.value || 0) || 0;
               const valueKind = d?.valueKind || (v < 0 ? 'despesa' : 'receita');
@@ -2181,6 +2270,9 @@
           const originalData = useRef(initialData);
           const [formData, setFormData] = useState(() => normalizeInitialData(initialData));
           const [note, setNote] = useState('');
+          const [customerEditor, setCustomerEditor] = useState(null);
+          const linkedCustomer = customers.find(c=>c.id === formData.customerId);
+          const contactData = linkedCustomer || formData;
           const recognitionRefs = useRef({});
           const pressTimers = useRef({});
           const h = (f,v) => setFormData(p => ({...p, [f]: v}));
@@ -2260,6 +2352,10 @@
           return (
               <form onSubmit={e => {
                   e.preventDefault();
+                  if (customerEditor) {
+                      alert('Salve ou cancele a edição do cliente antes de salvar o cartão.');
+                      return;
+                  }
                   if (note.trim()) {
                       alert('Você tem uma anotação não adicionada. Clique em "Add" para adicionar a anotação antes de salvar.');
                       return;
@@ -2271,6 +2367,18 @@
                   {voiceAvailable && <p id="voice-hint" className="voice-hint">Voz: campos com borda azul aceitam ditado. Mantenha pressionado para falar.</p>}
                   <p className="voice-status" role="status">{voiceStatus}</p>
                   <label className="field-label">Coluna<select className="w-full border p-2 rounded mb-4" value={formData.columnId || ''} onChange={e=>h('columnId',e.target.value)} required><option value="" disabled>Escolha a coluna</option>{columns.map(col=><option key={col.id} value={col.id}>{col.title}</option>)}</select></label>
+                  <div className="customer-link-control">
+                      <label className="field-label">Cliente (opcional)<select aria-label="Cliente do cartão" disabled={!!customerEditor} value={formData.customerId || ''} onChange={e=>{h('customerId',e.target.value);setCustomerEditor(null);}}>
+                          <option value="">Sem cliente</option>{customers.map(c=><option value={c.id} key={c.id}>{c.name}{c.phone ? ` · ${c.phone}` : c.email ? ` · ${c.email}` : ''}</option>)}
+                      </select></label>
+                      <div className="customer-actions">
+                          <button type="button" disabled={!!customerEditor} onClick={()=>setCustomerEditor({})}>Cadastrar cliente</button>
+                          {linkedCustomer && <button type="button" disabled={!!customerEditor} onClick={()=>setCustomerEditor({...linkedCustomer})}>Editar contato do cliente</button>}
+                      </div>
+                      {linkedCustomer && <p>Contato compartilhado de {linkedCustomer.name}. Edite o cliente para atualizar todos os cartões vinculados. Ao remover o vínculo, voltam os contatos individuais já guardados neste cartão.</p>}
+                      {customerEditor && <CustomerEditor key={customerEditor.id || 'new'} initialData={customerEditor} onSave={onSaveCustomer}
+                          onDone={customer=>{h('customerId',customer.id);setCustomerEditor(null);}} onCancel={()=>setCustomerEditor(null)} />}
+                  </div>
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-3 sm:gap-4 mb-4" style={{ minWidth: 0 }}>
                       <div className="col-span-1 md:col-span-2" style={{ minWidth: 0 }}>
                           <label className="text-xs font-bold text-gray-500">🪪 NOME</label>
@@ -2283,8 +2391,8 @@
                               style={{ minWidth: 0 }}
                           />
                       </div>
-                      <div style={{ minWidth: 0 }}><label className="text-xs font-bold text-gray-500">📧 EMAIL</label><input className="w-full border border-gray-300 p-2 rounded" aria-label="Email" value={formData.email} onChange={e=>h('email',e.target.value)} {...(emailHandlers || {})} style={{ minWidth: 0 }} /></div>
-                      <div style={{ minWidth: 0 }}><label className="text-xs font-bold text-gray-500">📞 TELEFONE</label><input className="w-full border border-gray-300 p-2 rounded" aria-label="Telefone" value={formData.phone} onChange={e=>h('phone',e.target.value)} {...(phoneHandlers || {})} style={{ minWidth: 0 }} /></div>
+                      <div style={{ minWidth: 0 }}><label className="text-xs font-bold text-gray-500">📧 EMAIL</label><input className="w-full border border-gray-300 p-2 rounded" aria-label="Email" value={contactData.email || ''} readOnly={!!linkedCustomer} onChange={e=>h('email',e.target.value)} {...(!linkedCustomer ? (emailHandlers || {}) : {})} style={{ minWidth: 0 }} /></div>
+                      <div style={{ minWidth: 0 }}><label className="text-xs font-bold text-gray-500">📞 TELEFONE</label><input className="w-full border border-gray-300 p-2 rounded" aria-label="Telefone" value={contactData.phone || ''} readOnly={!!linkedCustomer} onChange={e=>h('phone',e.target.value)} {...(!linkedCustomer ? (phoneHandlers || {}) : {})} style={{ minWidth: 0 }} /></div>
                       <div style={{ minWidth: 0 }}>
                           <div className="flex items-center justify-between">
                               <label className="text-xs font-bold text-gray-500">🔽 CATEGORIA</label>
@@ -2300,7 +2408,7 @@
                           <select className="w-full border p-2 rounded" aria-label="Responsável" value={formData.assignedTo} onChange={e=>h('assignedTo',e.target.value)} style={{ minWidth: 0 }}><option value="">-</option>{teamMembers.map(m=><option key={m} value={m}>{m}</option>)}</select>
                       </div>
 
-                      <div className="col-span-1 md:col-span-2" style={{ minWidth: 0 }}><label className="text-xs font-bold text-gray-500">📍 ENDEREÇO</label><input className="w-full border border-gray-300 p-2 rounded" aria-label="Endereço" value={formData.address} onChange={e=>h('address',e.target.value)} {...(addressHandlers || {})} style={{ minWidth: 0 }} /></div>
+                      <div className="col-span-1 md:col-span-2" style={{ minWidth: 0 }}><label className="text-xs font-bold text-gray-500">📍 ENDEREÇO</label><input className="w-full border border-gray-300 p-2 rounded" aria-label="Endereço" value={contactData.address || ''} readOnly={!!linkedCustomer} onChange={e=>h('address',e.target.value)} {...(!linkedCustomer ? (addressHandlers || {}) : {})} style={{ minWidth: 0 }} /></div>
 
                       <div style={{ minWidth: 0 }}>
                           <label className="text-xs font-bold text-gray-500 text-center w-full block">ATIVIDADE</label>
@@ -2539,7 +2647,7 @@
           const {diffDays, isInactive, isRecent, pulseDuration, pulseColor} = getCardSignals(card, now);
           const durationColor = {Minutos:'#22864c', Horas:'#b58a12', Dia:'#3275cc', Dias:'#263238'}[card.duration];
           return (
-              <div data-card-id={card.id} role="button" tabIndex={0} aria-label={`Abrir cartão: ${card.name}`} draggable onDragStart={e => onDragStart(e, card.id)} onClick={onClick}
+              <div data-card-id={card.id} role="button" tabIndex={0} aria-label={`Abrir cartão: ${card.name}${card.customerName ? ` · Cliente: ${card.customerName}` : ''}`} draggable onDragStart={e => onDragStart(e, card.id)} onClick={onClick}
                     onKeyDown={e=>{if(e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')){e.preventDefault();onClick();}}}
                    onDragOver={e=>e.preventDefault()} onDrop={e=>onFileDrop(e, card.id)}
                    data-inactive={isInactive} data-duration={durationColor ? card.duration : undefined}
@@ -2586,6 +2694,7 @@
                       )}
                   </div>
 
+                  {card.customerName && <div className="card-customer">{card.customerName}</div>}
                   {!compact && <div className="card-meta">
                       {isRecent && <span className="card-recent-label" title="Atualizado nas últimas 48 horas">{compact ? 'Recente' : 'Atualizado recentemente'}</span>}
                       {card.assignedTo && <span title={`Responsável: ${card.assignedTo}`}>{!compact && 'Responsável: '}{card.assignedTo}</span>}
