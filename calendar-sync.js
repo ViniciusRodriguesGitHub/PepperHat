@@ -53,6 +53,11 @@
     if (force || sameDeadline(old) || sameDeadline(next)) {
       result.deadlineDate = next.deadlineDate;result.deadlineTime = next.deadlineTime;
     } else conflicts.push('Prazo');
+    const endDate=card.appointmentEndDate ?? old.endDate ?? '';
+    const endTime=card.appointmentEndTime ?? old.endTime ?? '';
+    if(force || (endDate===(old.endDate || '') && endTime===(old.endTime || '')) || (endDate===(next.endDate || '') && endTime===(next.endTime || ''))){
+      result.appointmentEndDate=next.endDate || '';result.appointmentEndTime=next.endTime || '';
+    }else conflicts.push('Término');
     const locationChanged=card.googleCalendarSource ? next.location!==old.location : !!next.location;
     if(!card.customerId && (locationChanged || card.googleCalendarConflicts?.includes('Endereço'))){
       const oldAddress=card.googleCalendarSource ? old.location : baseline.address;
@@ -101,6 +106,7 @@
       cards.push(editableDetails({id:uid(),name:next.name,columnId,googleCalendarEventId:event.id,googleCalendarId:calendarId,
         googleCalendarSource:next,googleCalendarStatus:next.status,googleCalendarColor:next.color,googleCalendarConflicts:[],
         deadlineDate:next.deadlineDate,deadlineTime:next.deadlineTime,address:next.location,link:event.htmlLink || '',category:'Importado',rating:4,
+        appointmentEndDate:next.endDate,appointmentEndTime:next.endTime,
         notes:[],value:0,activity:'Interna',duration:'Horas',createdAt:now.toISOString(),lastUpdated:now.toISOString(),order:++order}));created++;
     }
     return {cards,updated,created,conflicts};

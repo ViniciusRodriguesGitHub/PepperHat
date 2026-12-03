@@ -55,8 +55,38 @@
   }
   function isArchived(card) { return !!card.archivedAt || card.columnId === 'arquivados'; }
   function isOverdue(card, now = Date.now()) {
-    const deadline = deadlineDate(card);
-    return !isArchived(card) && !!deadline && deadline.getTime() < now;
+    return !isArchived(card) && !card.completedAt && executionDates(card).some(date=>date.getTime()<now);
+  }
+  function executionDates(card) {
+    const delivery=card.deliveryDate===undefined && !card.googleCalendarEventId ? deadlineDate(card) : deadlineDate({deadlineDate:card.deliveryDate,deadlineTime:card.deliveryTime});
+    const action=card.nextAction?.trim() ? deadlineDate({deadlineDate:card.nextActionDate,deadlineTime:card.nextActionTime}) : null;
+    return [delivery,action].filter(Boolean);
+  }
+  function matchesExecution(card, view, now = Date.now()) {
+    if(!view || view==='all')return true;
+    if(isArchived(card))return false;
+    if(view==='completed')return !!card.completedAt;
+    if(card.completedAt)return false;
+    if(view==='active')return true;
+    if(view==='overdue')return isOverdue(card,now);
+    if(view==='today')return executionDates(card).some(date=>date.toDateString()===new Date(now).toDateString());
+    if(view==='no-next')return !card.nextAction?.trim();
+    if(view==='blocked')return !!card.blockedReason?.trim();
+    return true;
+  }
+  function executionError(card) {
+    for(const field of ['deliveryDate','deliveryTime','nextAction','nextActionDate','nextActionTime','blockedReason','completedAt','appointmentEndDate','appointmentEndTime'])if(card[field]!==undefined && typeof card[field]!=='string')return 'Campo de execução com formato inválido.';
+    for(const [date,time] of [['deliveryDate','deliveryTime'],['nextActionDate','nextActionTime'],['appointmentEndDate','appointmentEndTime']]){
+      if((card[date] && !deadlineDate({deadlineDate:card[date],deadlineTime:card[time]})) || (card[time] && !card[date]))return 'Confira as datas e horários de entrega, próxima ação e término do compromisso.';
+    }
+    if(card.nextActionDate && !card.nextAction?.trim())return 'Descreva a próxima ação antes de definir seu prazo.';
+    if(card.completedAt && !Number.isFinite(Date.parse(card.completedAt)))return 'Data de conclusão inválida.';
+    if(card.appointmentEndDate){
+      const start=deadlineDate({deadlineDate:card.deadlineDate,deadlineTime:card.deadlineTime || '00:00'});
+      const end=deadlineDate({deadlineDate:card.appointmentEndDate,deadlineTime:card.appointmentEndTime || '00:00'});
+      if(!start || end<start)return 'O término do compromisso deve ser igual ou posterior ao início.';
+    }
+    return '';
   }
   function archiveCard(card, now = new Date().toISOString()) {
     if (isArchived(card)) return card;
@@ -149,11 +179,12 @@
       for (const field of ['email','phone','category','assignedTo','address','activity','deadlineDate','deadlineTime','duration','link','createdAt','lastUpdated','googleCalendarEventId','valueKind','archivedAt','archivedFromColumnId']) {
         if (card[field] !== undefined && typeof card[field] !== 'string') fail(field + ' no cartão ' + card.id);
       }
+      const executionProblem=executionError(card);if(executionProblem)fail(executionProblem);
       if (card.rating !== undefined && (!Number.isInteger(card.rating) || card.rating < 0 || card.rating > 5)) fail('importância');
       for (const field of ['cardColor','googleCalendarColor']) if (card[field] !== undefined && card[field] !== '' && !validColor(card[field])) fail('cor do cartão');
       for (const field of ['googleCalendarId','googleCalendarStatus']) if (card[field] !== undefined && typeof card[field] !== 'string') fail('origem do calendário');
       if (card.googleCalendarSource !== undefined && (!object(card.googleCalendarSource) || Object.values(card.googleCalendarSource).some(v=>typeof v !== 'string'))) fail('texto original do calendário');
-      if (card.googleCalendarConflicts !== undefined && (!strings(card.googleCalendarConflicts) || card.googleCalendarConflicts.some(v=>!['Nome','Prazo','Endereço','Detalhes'].includes(v)))) fail('divergências do calendário');
+      if (card.googleCalendarConflicts !== undefined && (!strings(card.googleCalendarConflicts) || card.googleCalendarConflicts.some(v=>!['Nome','Prazo','Endereço','Detalhes','Término'].includes(v)))) fail('divergências do calendário');
       for (const field of ['value','order']) if (card[field] !== undefined && !Number.isFinite(card[field])) fail(field);
       if (card.isPulsing !== undefined && typeof card.isPulsing !== 'boolean') fail('pulso');
       if (card.deadlineDate && !deadlineDate(card)) fail('prazo do cartão ' + card.id);
@@ -308,6 +339,6 @@
     }
     discard() { clearTimeout(this.timer); this.items = []; this.error = null; this.onChange(this.items); }
   }
-  root.KanbanSync = { merge, apply, SaveQueue, deadlineDate, validateBackup, DraftJournal, resolveCard, linkCustomer, validateCustomer, isArchived, isOverdue, archiveCard, restoreCard, preserveArchivedColumns, removeColumn, prepareFirestoreData, saveErrorMessage, cardColors, calendarColor, cardSurface };
+  root.KanbanSync = { merge, apply, SaveQueue, deadlineDate, executionDates, matchesExecution, executionError, validateBackup, DraftJournal, resolveCard, linkCustomer, validateCustomer, isArchived, isOverdue, archiveCard, restoreCard, preserveArchivedColumns, removeColumn, prepareFirestoreData, saveErrorMessage, cardColors, calendarColor, cardSurface };
   if (typeof module !== 'undefined') module.exports = root.KanbanSync;
 })(typeof window === 'undefined' ? globalThis : window);

@@ -422,6 +422,7 @@
         const [searchTerm, setSearchTerm] = useState('');
         const [filterCategory, setFilterCategory] = useState('');
         const [filterMember, setFilterMember] = useState('');
+        const [executionView,setExecutionView] = useState('all');
         const [filterActivity, setFilterActivity] = useState('');
         const [filterDuration, setFilterDuration] = useState('');
         const [selectedDate, setSelectedDate] = useState(new Date());
@@ -628,7 +629,9 @@
             if (id) changeArchiveState(id);
         };
         const updateOverdueCard = id => {
-            deadlineFocusRef.current = true;setEditingCardId(id);setShowAddCard(true);
+            const card=localRef.current.clients.find(c=>c.id===id);
+            const actionDate=card?.nextAction && KanbanSync.deadlineDate({deadlineDate:card.nextActionDate,deadlineTime:card.nextActionTime});
+            deadlineFocusRef.current = actionDate && actionDate.getTime()<Date.now() ? 'Data da próxima ação' : 'Data da entrega';setEditingCardId(id);setShowAddCard(true);
         };
         const deleteCard = id => {
             const base = localRef.current.clients.find(card=>card.id === id);
@@ -857,7 +860,7 @@
             }
 
             clients.forEach(card => {
-                if (KanbanSync.isArchived(card) || !card.deadlineDate || !card.deadlineTime) return;
+                if (KanbanSync.isArchived(card) || card.completedAt || !card.deadlineDate || !card.deadlineTime) return;
 
                 try {
                     const deadlineDateTime = KanbanSync.deadlineDate(card);
@@ -970,13 +973,13 @@
         };
 
         const exportToGoogleSheets = () => {
-            const headers = ['Nome', 'Email', 'Telefone', 'Categoria', 'Responsável', 'Importância', 'Coluna', 'Anotações', 'Criado Em', 'Atualizado Em', 'Endereço', 'Atividade', 'Prazo Data', 'Prazo Hora', 'Duração', 'Link', 'Cliente'];
+            const headers = ['Nome', 'Email', 'Telefone', 'Categoria', 'Responsável', 'Importância', 'Coluna', 'Anotações', 'Criado Em', 'Atualizado Em', 'Endereço', 'Atividade', 'Início do compromisso', 'Hora do compromisso', 'Duração', 'Link', 'Cliente','Entrega data','Entrega hora','Próxima ação','Próxima ação data','Próxima ação hora','Motivo do bloqueio','Concluído em','Término data','Término hora'];
             const cell = value => `"${String(value ?? '').replaceAll('"','""')}"`;
             const csv = [headers.map(cell).join(','), ...clients.map(raw => { const c = KanbanSync.resolveCard(raw, (localRef.current.board.customers || [])); return [
                 c.name, c.email, c.phone, c.category, c.assignedTo,
                 c.rating||0, boardState.columns[c.columnId]?.title || c.columnId, (c.notes||[]).map(n=>n.text).join('|'),
                 new Date(c.createdAt).toLocaleDateString(), new Date(c.lastUpdated).toLocaleDateString(),
-                c.address, c.activity, c.deadlineDate, c.deadlineTime, c.duration, c.link, c.customerName
+                c.address, c.activity, c.deadlineDate, c.deadlineTime, c.duration, c.link, c.customerName,c.deliveryDate ?? (!c.googleCalendarEventId ? c.deadlineDate : ''),c.deliveryTime ?? (!c.googleCalendarEventId ? c.deadlineTime : ''),c.nextAction,c.nextActionDate,c.nextActionTime,c.blockedReason,c.completedAt,c.appointmentEndDate,c.appointmentEndTime
             ].map(cell).join(',')})].join('\n');
             const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
             const url = URL.createObjectURL(blob);
@@ -1206,7 +1209,7 @@
             const previousOverflow = document.body.style.overflow;
             document.body.style.overflow = 'hidden';
             const controls = () => Array.from(dialog.querySelectorAll('button,input,select,textarea,a[href]')).filter(el=>!el.disabled && el.getClientRects().length);
-            (deadlineFocusRef.current ? dialog.querySelector('[aria-label="Data do prazo"]') : dialog.querySelector('input[required]') || controls()[0])?.focus();
+            (deadlineFocusRef.current ? dialog.querySelector(`[aria-label="${deadlineFocusRef.current}"]`) : dialog.querySelector('input[required]') || controls()[0])?.focus();
             deadlineFocusRef.current = false;
             const handleKey = event => {
                 if (event.key === 'Escape') { event.preventDefault(); setShowAddCard(false); }
@@ -1246,7 +1249,8 @@
                                 .filter(c => !filterMember || c.assignedTo === filterMember)
                                 .filter(c => !filterActivity || c.activity === filterActivity)
                                 .filter(c => !filterDuration || c.duration === filterDuration)
-                                .filter(c => !query || (c.name||'').toLowerCase().includes(query) || (c.address||'').toLowerCase().includes(query) || (c.customerName||'').toLowerCase().includes(query) || (c.phone||'').includes(query) || (c.email||'').toLowerCase().includes(query) || (c.notes||[]).some(n => String(n.text || '').toLowerCase().includes(query)))
+                                .filter(c => currentView==='archive' || KanbanSync.matchesExecution(c,executionView,cardClock))
+                                .filter(c => !query || (c.name||'').toLowerCase().includes(query) || (c.nextAction||'').toLowerCase().includes(query) || (c.blockedReason||'').toLowerCase().includes(query) || (c.address||'').toLowerCase().includes(query) || (c.customerName||'').toLowerCase().includes(query) || (c.phone||'').includes(query) || (c.email||'').toLowerCase().includes(query) || (c.notes||[]).some(n => String(n.text || '').toLowerCase().includes(query)))
                                 .sort((a, b) => {
                                     const aHas = !!a.deadlineDate;
                                     const bHas = !!b.deadlineDate;
@@ -1265,7 +1269,7 @@
                 groups.get(card.columnId).push(card);
             }
             return groups;
-        }, [resolvedClients, currentView, filterCategory, filterMember, filterActivity, filterDuration, searchTerm]);
+        }, [resolvedClients, currentView, filterCategory, filterMember, filterActivity, filterDuration, searchTerm,executionView,cardClock]);
 
         const columnTotals = useMemo(() => {
             const counts = new Map();
@@ -1437,6 +1441,7 @@
                         {['kanban', 'archive', 'calendar', 'list', 'customers', 'logs'].map(v => <button key={v} aria-pressed={currentView===v} onClick={()=>setCurrentView(v)} className={`px-3 py-1 rounded text-sm ${currentView===v ? 'bg-white shadow font-bold' : 'text-gray-500'}`}>{{kanban:'Quadro',archive:'Arquivados',calendar:'Calendário',list:'Lista',customers:'Clientes',logs:'Histórico'}[v]}</button>)}
                     </div>
                     <button className="filter-toggle" aria-expanded={showFilters} onClick={()=>setShowFilters(!showFilters)}>Filtros{[filterCategory,filterMember,filterActivity,filterDuration].filter(Boolean).length ? ` (${[filterCategory,filterMember,filterActivity,filterDuration].filter(Boolean).length})` : ''}</button>
+                    <label className="text-xs">Execução <select aria-label="Filtrar execução" disabled={currentView==='archive'} value={executionView} onChange={e=>setExecutionView(e.target.value)} className="border rounded p-1"><option value="all">Todos</option><option value="active">Em aberto</option><option value="today">Hoje</option><option value="overdue">Atrasados</option><option value="no-next">Sem próxima ação</option><option value="blocked">Bloqueados</option><option value="completed">Concluídos</option></select></label>
                     <button onClick={()=>setCompactCards(!compactCards)} className="text-sm bg-gray-100 px-3 py-1 rounded hover:bg-gray-200">{compactCards ? 'Expandir' : 'Compactar'}</button>
                     <label className="text-xs">Agrupar por <select aria-label="Agrupamento dos cartões" value={cardGrouping} onChange={e=>{setCardGrouping(e.target.value);try{localStorage.setItem('kanban-card-grouping',e.target.value);}catch{}}}><option value="none">Sem agrupamento</option><option value="day">Dia do prazo</option><option value="week">Semana do prazo</option></select></label>
                     <div className="pulse-controls">
@@ -1619,7 +1624,7 @@
 
                 {(currentView === 'calendar' || currentView === 'list') && (
                     <div className="bg-white rounded-xl shadow p-6 h-full overflow-auto">
-                        <CalendarDisplay clients={resolvedClients.filter(c=>!KanbanSync.isArchived(c))} view={currentView} selectedDate={selectedDate} setSelectedDate={setSelectedDate} setEditingCardId={(id)=>{setEditingCardId(id); setShowAddCard(true);}} filters={{filterCategory, searchTerm}} />
+                        <CalendarDisplay clients={resolvedClients.filter(c=>!KanbanSync.isArchived(c) && KanbanSync.matchesExecution(c,executionView,cardClock) && (!filterMember || c.assignedTo===filterMember))} view={currentView} selectedDate={selectedDate} setSelectedDate={setSelectedDate} setEditingCardId={(id)=>{setEditingCardId(id); setShowAddCard(true);}} filters={{filterCategory, searchTerm}} />
                     </div>
                 )}
                 {currentView === 'customers' && <CustomerDirectory customers={customers} cards={resolvedClients} columns={boardState.columns}
@@ -1658,7 +1663,7 @@
                                             <ul className="ml-3 mt-0.5 text-[10px] text-gray-500 space-y-0.5 list-disc">
                                                 {entry.changes.map((ch, ci) => (
                                                     <li key={ci}>
-                                                        <span className="font-mono text-gray-600">{ch.field}</span>
+                                                        <span className="font-mono text-gray-600">{({deliveryDate:'Entrega (data)',deliveryTime:'Entrega (hora)',nextAction:'Próxima ação',nextActionDate:'Próxima ação (data)',nextActionTime:'Próxima ação (hora)',blockedReason:'Motivo do bloqueio',completedAt:'Conclusão',appointmentEndDate:'Término (data)',appointmentEndTime:'Término (hora)'}[ch.field] || ch.field)}</span>
                                                         <span className="mx-1 text-gray-400">:</span>
                                                         {'before' in ch && ch.before !== undefined && ch.before !== null && String(ch.before) !== '' && (
                                                             <>
@@ -1706,7 +1711,7 @@
                                     }
                                     if(editingCardId) {
                                         const oldCard = clients.find(c => c.id === editingCardId) || {};
-                                        const trackedFields = ['name','customerId','email','phone','category','assignedTo','address','activity','deadlineDate','deadlineTime','duration','rating','link','columnId','value','archivedAt','archivedFromColumnId'];
+                                        const trackedFields = ['name','customerId','email','phone','category','assignedTo','address','activity','deadlineDate','deadlineTime','duration','rating','link','columnId','value','archivedAt','archivedFromColumnId','deliveryDate','deliveryTime','nextAction','nextActionDate','nextActionTime','blockedReason','completedAt','appointmentEndDate','appointmentEndTime'];
                                         const changes = [];
                                         trackedFields.forEach(field => {
                                             const before = oldCard[field];
@@ -1718,7 +1723,7 @@
                                         if (changes.length > 0) {
                                             addLogEntry({
                                                 kind: 'card',
-                                                action: archiveAction === 'archive' || archiveAction === 'restore' ? archiveAction : 'edit',
+                                                action: archiveAction === 'archive' || archiveAction === 'restore' ? archiveAction : !oldCard.completedAt && newData.completedAt ? 'concluir' : oldCard.completedAt && !newData.completedAt ? 'reabrir' : 'edit',
                                                 cardId: editingCardId,
                                                 cardName: newData.name || oldCard.name || '',
                                                 changes
@@ -2115,7 +2120,9 @@
           const normalizeInitialData = (d) => {
               const v = Number(d?.value || 0) || 0;
               const valueKind = d?.valueKind || (v < 0 ? 'despesa' : 'receita');
-              return KanbanCalendar.editableDetails({ ...(d || {}), value: v, valueKind });
+              return KanbanCalendar.editableDetails({ ...(d || {}), value: v, valueKind,
+                  deliveryDate:d?.deliveryDate ?? (d?.googleCalendarEventId ? '' : d?.deadlineDate || ''),deliveryTime:d?.deliveryTime ?? (d?.googleCalendarEventId ? '' : d?.deadlineTime || ''),
+                  appointmentEndDate:d?.appointmentEndDate ?? d?.googleCalendarSource?.endDate ?? '',appointmentEndTime:d?.appointmentEndTime ?? d?.googleCalendarSource?.endTime ?? '' });
           };
           const originalData = useRef(initialData);
           const [formData, setFormData] = useState(() => normalizeInitialData(initialData));
@@ -2201,6 +2208,7 @@
               };
           }, []);
           const submitCard = archiveAction => {
+                  const executionProblem=KanbanSync.executionError(formData);if(executionProblem){alert(executionProblem);return;}
                   if (editingNote) {
                       alert('Salve ou cancele a edição da anotação antes de salvar o cartão.');
                       return;
@@ -2260,7 +2268,7 @@
                               <label className="text-xs font-bold text-gray-500">👤 RESPONSÁVEL</label>
                               <button type="button" onClick={onManageMembers} className="text-[10px] text-blue-600 hover:underline">Gerenciar</button>
                           </div>
-                          <select className="w-full border p-2 rounded" aria-label="Responsável" value={formData.assignedTo} onChange={e=>h('assignedTo',e.target.value)} style={{ minWidth: 0 }}><option value="">-</option>{teamMembers.map(m=><option key={m} value={m}>{m}</option>)}</select>
+                          <select className="w-full border p-2 rounded" aria-label="Responsável" value={formData.assignedTo || ''} onChange={e=>h('assignedTo',e.target.value)} style={{ minWidth: 0 }}><option value="">-</option>{formData.assignedTo && !teamMembers.includes(formData.assignedTo) && <option value={formData.assignedTo}>{formData.assignedTo}</option>}{teamMembers.map(m=><option key={m} value={m}>{m}</option>)}</select>
                       </div>
 
                       <div className="col-span-1 md:col-span-2" style={{ minWidth: 0 }}><label className="text-xs font-bold text-gray-500">📍 ENDEREÇO</label><input className="w-full border border-gray-300 p-2 rounded" aria-label="Endereço" value={contactData.address || ''} readOnly={!!linkedCustomer} onChange={e=>h('address',e.target.value)} {...(!linkedCustomer ? (addressHandlers || {}) : {})} style={{ minWidth: 0 }} /></div>
@@ -2339,8 +2347,11 @@
                           </div>
                       </div>
 
-                      <div style={{ minWidth: 0 }}><label className="text-xs font-bold text-gray-500">📅 PRAZO DATA</label><input type="date" className="w-full border p-2 rounded" aria-label="Data do prazo" value={formData.deadlineDate} onChange={e=>h('deadlineDate',e.target.value)} style={{ minWidth: 0 }} /></div>
-                      <div style={{ minWidth: 0 }}><label className="text-xs font-bold text-gray-500">⏱️ PRAZO HORA</label><input type="time" className="w-full border p-2 rounded" aria-label="Horário do prazo" value={formData.deadlineTime} onChange={e=>h('deadlineTime',e.target.value)} style={{ minWidth: 0 }} /></div>
+                      <div style={{ minWidth: 0 }}><label className="text-xs font-bold text-gray-500">📅 INÍCIO DO COMPROMISSO</label><input type="date" className="w-full border p-2 rounded" aria-label="Início do compromisso" value={formData.deadlineDate || ''} onChange={e=>h('deadlineDate',e.target.value)} style={{ minWidth: 0 }} /></div>
+                      <div style={{ minWidth: 0 }}><label className="text-xs font-bold text-gray-500">⏱️ HORÁRIO DO COMPROMISSO</label><input type="time" className="w-full border p-2 rounded" aria-label="Horário do compromisso" value={formData.deadlineTime || ''} onChange={e=>h('deadlineTime',e.target.value)} style={{ minWidth: 0 }} /></div>
+                      <label className="text-xs">Término do compromisso (data)<input type="date" aria-label="Data do término do compromisso" className="w-full border p-2 rounded" value={formData.appointmentEndDate || ''} onChange={e=>h('appointmentEndDate',e.target.value)} /></label>
+                      <label className="text-xs">Término (hora)<input type="time" aria-label="Horário do término do compromisso" className="w-full border p-2 rounded" value={formData.appointmentEndTime || ''} onChange={e=>h('appointmentEndTime',e.target.value)} /></label>
+                      {formData.googleCalendarEventId && formData.googleCalendarSource?.deadlineTime==='' && <p className="text-xs col-span-1 md:col-span-2">Evento de dia inteiro: a data de término do Google indica o início do dia seguinte ao último dia do evento.</p>}
 
                       <div style={{ minWidth: 0 }}><label className="text-xs font-bold text-gray-500">🔗 LINK</label><input className="w-full border border-gray-300 p-2 rounded" aria-label="Link do cartão" value={formData.link} onChange={e=>h('link',e.target.value)} {...(linkHandlers || {})} style={{ minWidth: 0 }} /></div>
                       <div style={{ minWidth: 0 }}>
@@ -2395,6 +2406,19 @@
                       </div>
                       <div className="col-span-1 md:col-span-2" style={{ minWidth: 0 }}><label className="text-xs font-bold text-gray-500">IMPORTÂNCIA</label><div className="flex gap-1">{[1,2,3,4,5].map(s=><button type="button" key={s} aria-label={`Importância: ${s} de 5`} aria-pressed={s === formData.rating} onClick={()=>h('rating',s)} className={`text-xl ${s<=(formData.rating||0)?'text-yellow-400':'text-gray-300'}`}>★</button>)}</div></div>
                   </div>
+                  <fieldset className="border rounded p-3 mb-4 min-w-0"><legend className="font-bold text-sm">Execução</legend>
+                      <p className="text-xs mb-2">Entrega e próxima ação são independentes do compromisso no Google. Preencha os campos que usar.</p>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                          <label className="text-xs">Entrega (data)<input type="date" aria-label="Data da entrega" className="w-full border rounded p-2" value={formData.deliveryDate || ''} onChange={e=>h('deliveryDate',e.target.value)} /></label>
+                          <label className="text-xs">Entrega (hora opcional)<input type="time" aria-label="Horário da entrega" className="w-full border rounded p-2" value={formData.deliveryTime || ''} onChange={e=>h('deliveryTime',e.target.value)} /></label>
+                          <label className="text-xs sm:col-span-2">Próxima ação<textarea aria-label="Próxima ação" className="w-full border rounded p-2" rows="2" value={formData.nextAction || ''} onChange={e=>h('nextAction',e.target.value)} /></label>
+                          <label className="text-xs">Próxima ação (data)<input type="date" aria-label="Data da próxima ação" className="w-full border rounded p-2" value={formData.nextActionDate || ''} onChange={e=>h('nextActionDate',e.target.value)} /></label>
+                          <label className="text-xs">Próxima ação (hora opcional)<input type="time" aria-label="Horário da próxima ação" className="w-full border rounded p-2" value={formData.nextActionTime || ''} onChange={e=>h('nextActionTime',e.target.value)} /></label>
+                          <label className="text-xs sm:col-span-2">Motivo do bloqueio (esvazie para desbloquear)<textarea aria-label="Motivo do bloqueio" className="w-full border rounded p-2" rows="2" value={formData.blockedReason || ''} onChange={e=>h('blockedReason',e.target.value)} /></label>
+                      </div>
+                      <p className="text-xs my-2" role="status">{formData.completedAt ? `Concluído em ${new Date(formData.completedAt).toLocaleString('pt-BR')}` : 'Em aberto'}. Salve o cartão para confirmar.</p>
+                      <button type="button" className="border rounded p-2" onClick={()=>h('completedAt',formData.completedAt ? '' : new Date().toISOString())}>{formData.completedAt ? 'Reabrir tarefa' : 'Marcar como concluído'}</button>
+                  </fieldset>
                     <div className="bg-gray-50 p-3 rounded border mb-4 text-left" style={{ minWidth: 0 }}>
                     <label className="text-xs font-bold text-gray-500 text-left w-full block">✏️ ANOTAÇÕES</label>
                     <p className="text-xs text-gray-600 mb-2">Salve o cartão para confirmar as alterações nas anotações.</p>
@@ -2532,6 +2556,7 @@
           const {diffDays, isInactive, isRecent, pulseDuration, pulseColor} = getCardSignals(card, now);
           const durationColor = {Minutos:'#22864c', Horas:'#b58a12', Dia:'#3275cc', Dias:'#263238'}[card.duration];
           const surface = KanbanSync.cardSurface(card);
+          const legacyDeadline=!card.googleCalendarEventId && card.deliveryDate===undefined;
           return (
               <div className="card-item">
               <div data-card-id={card.id} role="button" tabIndex={0} aria-label={`Abrir cartão: ${card.name}${card.customerName ? ` · Cliente: ${card.customerName}` : ''}`} draggable onDragStart={e => onDragStart(e, card.id)} onClick={onClick}
@@ -2556,8 +2581,8 @@
                           {!compact && Number.isFinite(card.rating) && card.rating > 0 && <span className="card-rating ml-1 text-xs font-normal text-gray-600 whitespace-nowrap" aria-label={`Importância: ${card.rating} de 5`}>★ {card.rating}/5</span>}
                       </div>
                       {card.deadlineDate && (
-                          <div className={`card-deadline text-xs rounded shrink-0 ${(KanbanSync.deadlineDate(card)?.getTime() ?? Infinity) < Date.now() ? 'deadline-overdue' : ''}`}>
-                              {!compact && <span>{(KanbanSync.deadlineDate(card)?.getTime() ?? Infinity) < Date.now() ? 'Atrasado · ' : 'Prazo · '}</span>}
+                          <div className={`card-deadline text-xs rounded shrink-0 ${legacyDeadline && KanbanSync.isOverdue(card,now) ? 'deadline-overdue' : ''}`}>
+                              {!compact && <span>{legacyDeadline ? (KanbanSync.isOverdue(card,now) ? 'Atrasado · ' : 'Prazo · ') : 'Compromisso · '}</span>}
                               {(() => {
                                 const deadline = KanbanSync.deadlineDate(card);
                                 if (!deadline) return 'Prazo inválido';
@@ -2584,6 +2609,13 @@
                   {card.googleCalendarConflicts?.length > 0 && <div className="card-meta" role="status">Google: revisar {card.googleCalendarConflicts.join(', ')}. <button type="button" onClick={e=>{e.stopPropagation();onUseGoogle?.();}}>Usar versão do Google</button></div>}
                   {['cancelled','unavailable'].includes(card.googleCalendarStatus) && <div className="card-meta" role="status">{card.googleCalendarStatus === 'cancelled' ? 'Evento excluído/cancelado no Google · cartão preservado' : 'Evento indisponível no Google · cartão preservado'}</div>}
                   {card.customerName && <div className="card-customer">{card.customerName}</div>}
+                  {(card.completedAt || card.blockedReason || card.nextAction || card.deliveryDate) && <div className="text-xs break-words space-y-1">
+                      {card.completedAt && <p className="font-bold">Concluído · {new Date(card.completedAt).toLocaleDateString('pt-BR')}</p>}
+                      {!card.completedAt && card.blockedReason && <p><strong>Bloqueado:</strong> {card.blockedReason}</p>}
+                      {card.deliveryDate && <p className={KanbanSync.isOverdue(card,now) ? 'text-red-700' : ''}><strong>Entrega:</strong> {card.deliveryDate.split('-').reverse().join('/')} {card.deliveryTime || ''}</p>}
+                      {card.nextAction && <p><strong>Próxima:</strong> {card.nextAction} {card.nextActionDate ? `· ${card.nextActionDate.split('-').reverse().join('/')} ${card.nextActionTime || ''}` : ''}</p>}
+                      {compact && card.assignedTo && <p>Responsável: {card.assignedTo}</p>}
+                  </div>}
                   {!compact && <div className="card-meta">
                       {isRecent && <span className="card-recent-label" title="Atualizado nas últimas 48 horas">{compact ? 'Recente' : 'Atualizado recentemente'}</span>}
                       {card.assignedTo && <span title={`Responsável: ${card.assignedTo}`}>{!compact && 'Responsável: '}{card.assignedTo}</span>}
@@ -2675,19 +2707,20 @@
                     </div>
                 ) : (
                     <div className="space-y-2">
-                        {filtered.filter(c=>c.deadlineDate).sort((a,b)=>{
-                            const ad = toLocalDate(a.deadlineDate);
-                            const bd = toLocalDate(b.deadlineDate);
+                        {!filtered.length && <p>Nenhum cartão corresponde aos filtros.</p>}
+                        {filtered.slice().sort((a,b)=>{
+                            const ad = KanbanSync.executionDates(a).sort((x,y)=>x-y)[0] || toLocalDate(a.deadlineDate);
+                            const bd = KanbanSync.executionDates(b).sort((x,y)=>x-y)[0] || toLocalDate(b.deadlineDate);
                             if (!ad && !bd) return 0;
                             if (!ad) return 1;
                             if (!bd) return -1;
                             return ad - bd;
                         }).map(c => {
-                            const localDate = toLocalDate(c.deadlineDate);
+                            const localDate = KanbanSync.executionDates(c).sort((x,y)=>x-y)[0] || toLocalDate(c.deadlineDate);
                             return (
-                            <div key={c.id} onClick={()=>setEditingCardId(c.id)} className="flex items-center gap-4 p-3 border rounded hover:bg-gray-50 cursor-pointer">
-                                <div className="w-20 text-center font-bold text-teal-600">{localDate ? localDate.toLocaleDateString('pt-BR') : c.deadlineDate}</div>
-                                <div className="flex-grow font-bold">{c.name}</div>
+                            <div key={c.id} role="button" tabIndex={0} onKeyDown={e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();setEditingCardId(c.id);}}} onClick={()=>setEditingCardId(c.id)} className="flex flex-wrap items-center gap-2 p-3 border rounded hover:bg-gray-50 cursor-pointer">
+                                <div className="w-20 text-center font-bold text-teal-600">{localDate ? localDate.toLocaleDateString('pt-BR') : 'Sem data'}</div>
+                                <div className="flex-1 min-w-0 break-words"><strong>{c.name}</strong>{c.completedAt && <p className="text-xs">Concluído</p>}{c.assignedTo && <p className="text-xs">Responsável: {c.assignedTo}</p>}{c.deliveryDate && <p className="text-xs">Entrega: {c.deliveryDate.split('-').reverse().join('/')} {c.deliveryTime || ''}</p>}{c.nextAction && <p className="text-xs">Próxima: {c.nextAction}</p>}{c.blockedReason && !c.completedAt && <p className="text-xs">Bloqueado: {c.blockedReason}</p>}</div>
                                 <div className="text-sm text-gray-500">{c.category}</div>
                             </div>
                         )})}
