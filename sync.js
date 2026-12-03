@@ -115,8 +115,10 @@
     });
     if (!object(data) || !object(data.boardState) || !Array.isArray(data.clients)) fail('quadro e lista de cartões');
     const board = data.boardState;
+    if (board.googleCalendarId !== undefined && typeof board.googleCalendarId !== 'string') fail('calendário de origem');
     if (!object(board.columns) || !Array.isArray(board.columnOrder)) fail('colunas');
     const strings = list => Array.isArray(list) && list.every(v => typeof v === 'string');
+    if(board.googleCalendarIgnored !== undefined && !strings(board.googleCalendarIgnored))fail('eventos ignorados');
     if (!strings(board.columnOrder) || new Set(board.columnOrder).size !== board.columnOrder.length ||
         board.columnOrder.some(id => !Object.hasOwn(board.columns, id)) ||
         Object.keys(board.columns).some(id => !board.columnOrder.includes(id))) fail('ordem das colunas');
@@ -148,6 +150,9 @@
       }
       if (card.rating !== undefined && (!Number.isInteger(card.rating) || card.rating < 0 || card.rating > 5)) fail('importância');
       for (const field of ['cardColor','googleCalendarColor']) if (card[field] !== undefined && card[field] !== '' && !validColor(card[field])) fail('cor do cartão');
+      for (const field of ['googleCalendarId','googleCalendarStatus']) if (card[field] !== undefined && typeof card[field] !== 'string') fail('origem do calendário');
+      if (card.googleCalendarSource !== undefined && (!object(card.googleCalendarSource) || Object.values(card.googleCalendarSource).some(v=>typeof v !== 'string'))) fail('texto original do calendário');
+      if (card.googleCalendarConflicts !== undefined && (!strings(card.googleCalendarConflicts) || card.googleCalendarConflicts.some(v=>!['Nome','Prazo','Endereço'].includes(v)))) fail('divergências do calendário');
       for (const field of ['value','order']) if (card[field] !== undefined && !Number.isFinite(card[field])) fail(field);
       if (card.isPulsing !== undefined && typeof card.isPulsing !== 'boolean') fail('pulso');
       if (card.deadlineDate && !deadlineDate(card)) fail('prazo do cartão ' + card.id);

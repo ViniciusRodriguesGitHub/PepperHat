@@ -14,6 +14,7 @@
     <title>Pepper Hat - Kanban Colaborativo</title>
     <link rel="stylesheet" href="./workspace.css" />
     <script src="./sync.js"></script>
+    <script src="./calendar-sync.js"></script>
     <!-- Tailwind CSS -->
     <script src="https://cdn.tailwindcss.com"></script>
     <!-- React/ReactDOM -->
@@ -633,12 +634,12 @@
             const base = localRef.current.clients.find(card=>card.id === id);
             if (!base) return;
             requestConfirmation('Excluir cartão',`Excluir "${base.name}"? Você poderá usar Desfazer logo após a exclusão.`,async()=>{
-                if (base.googleCalendarEventId && window.confirm('Excluir também do Google Calendar?')) await deleteCalendarEvent(base.googleCalendarEventId);
                 const current = localRef.current.clients.find(card=>card.id === id);
                 if (!current) return;
                 try {KanbanSync.merge(base,undefined,current,'cartão');} catch(error) {notify(error.message,'error');return;}
                 const entry={id:uid(),timestamp:new Date().toISOString(),kind:'card',action:'delete',cardId:id,cardName:current.name};
-                if (triggerSave({clients:localRef.current.clients.filter(card=>card.id !== id),logs:[...localRef.current.logs,entry]})) {
+                const calendarIgnore = current.googleCalendarEventId ? {board:{...localRef.current.board,googleCalendarIgnored:[...new Set([...(localRef.current.board.googleCalendarIgnored || []),JSON.stringify([current.googleCalendarId || localRef.current.board.googleCalendarId || 'club.pepperhat@gmail.com',current.googleCalendarEventId])])]}} : {};
+                if (triggerSave({...calendarIgnore,clients:localRef.current.clients.filter(card=>card.id !== id),logs:[...localRef.current.logs,entry]})) {
                     setUndoStack({type:'card',data:current});setShowAddCard(false);
                 }
             });
@@ -987,23 +988,17 @@
 
         // Google Calendar Sync
         const DISCOVERY_DOCS = ['https://www.googleapis.com/discovery/v1/apis/calendar/v3/rest'];
-        const SCOPES = 'https://www.googleapis.com/auth/calendar.events';
+        const SCOPES = 'https://www.googleapis.com/auth/calendar.events.readonly';
         const tokenClientRef = useRef(null);
-        const initialClientsLoadRef = useRef(true);
-        const lastSyncedSignatureRef = useRef(null);
-
-        const computeClientsSignature = useCallback((list) => {
-            return JSON.stringify(list.filter(c=>!KanbanSync.isArchived(c)).map(c => ({
-                id: c.id,
-                eventId: c.googleCalendarEventId,
-                deadline: c.deadlineDate,
-                time: c.deadlineTime,
-                contact: (() => {
-                    const {cardColor, googleCalendarColor, lastUpdated, ...exported} = KanbanSync.resolveCard(c, customers);
-                    return exported;
-                })()
-            })));
-        }, [customers]);
+        const calendarReaderRef = useRef(null);
+        const calendarBusyRef = useRef(false);
+        const calendarFailuresRef = useRef(0);
+        const calendarPullRef = useRef(null);
+        const [calendarSyncStatus,setCalendarSyncStatus] = useState('Desconectado');
+        const calendarId = boardState.googleCalendarId || 'club.pepperhat@gmail.com';
+        const calendarScope = JSON.stringify([user.uid,storageMode,projectId,calendarId]);
+        const calendarScopeRef = useRef(calendarScope);
+        calendarScopeRef.current = calendarScope;
         const resetGoogleCalendarAuth = useCallback(() => {
             const token = gapi?.client?.getToken?.()?.access_token;
             if (token && window.google?.accounts?.oauth2?.revoke) {
@@ -1064,6 +1059,7 @@
                 tokenClientRef.current = google.accounts.oauth2.initTokenClient({
                     client_id: clientId,
                     scope: SCOPES,
+                    include_granted_scopes: false,
                     callback: () => {},
                 });
             }
@@ -1074,22 +1070,6 @@
                 initGoogleCalendar();
             }
         }, [googleClientId]);
-
-        useEffect(() => {
-            if (initialClientsLoadRef.current) {
-                initialClientsLoadRef.current = false;
-                lastSyncedSignatureRef.current = computeClientsSignature(clients);
-                return;
-            }
-            if (!googleCalendarAuth) return;
-            if (!clients.some(c => c.deadlineDate && !KanbanSync.isArchived(c))) return;
-            const currentSig = computeClientsSignature(clients);
-            if (currentSig === lastSyncedSignatureRef.current) return;
-            const t = setTimeout(() => {
-                syncToGoogleCalendar();
-            }, 400);
-            return () => clearTimeout(t);
-        }, [clients, googleCalendarAuth, computeClientsSignature]);
 
         const handleGoogleCalendarAuth = async () => {
             if (typeof gapi === 'undefined') {
@@ -1127,307 +1107,67 @@
             }
         };
 
-        const findExistingEventId = async (cardId) => {
-            try {
-                const res = await gapi.client.calendar.events.list({
-                    calendarId: 'primary',
-                    privateExtendedProperty: `cardId=${cardId}`,
-                    maxResults: 1,
-                    singleEvents: true,
-                    orderBy: 'startTime',
-                });
-                const items = res.result?.items || [];
-                if (items.length > 0) return items[0].id;
-            } catch (err) {
-                console.error('Erro ao buscar evento existente:', err);
-            }
-            return null;
+        const useGoogleVersion = id => {
+            const current=localRef.current.clients.find(c=>c.id===id);
+            if(!current?.googleCalendarSource)return;
+            const card=KanbanCalendar.mergeSource(current,current.googleCalendarSource,current,true);
+            triggerSave({clients:localRef.current.clients.map(c=>c.id===id?{...card,lastUpdated:new Date().toISOString()}:c)});
         };
-
-        const syncToGoogleCalendar = async () => {
+        const importFromGoogleCalendar = async (manual = true) => {
+            if (typeof gapi === 'undefined') {if(manual)notify('Google API não carregada.','error');return;}
             if (!googleCalendarAuth || !gapi.client.getToken()?.access_token) {
-                const token = await handleGoogleCalendarAuth();
-                if (!token && !gapi.client.getToken()?.access_token) return; // Se ainda não autenticou, sair
+                if(!manual)return;
+                if(!await handleGoogleCalendarAuth())return;
             }
-            setIsSyncingCalendar(true);
-            try {
-                const cardsWithDeadline = clients.filter(c => c.deadlineDate && !KanbanSync.isArchived(c));
-                if (cardsWithDeadline.length === 0) {
-                    notify('Nenhum card com prazo encontrado para sincronizar', 'error');
-                    setIsSyncingCalendar(false);
-                    return;
-                }
-                let synced = 0;
-                let errors = 0;
-
-                for (const rawCard of cardsWithDeadline) {
-                    const card = KanbanSync.resolveCard(rawCard, (localRef.current.board.customers || []));
-                    try {
-                        const startDateTime = KanbanSync.deadlineDate(card);
-                        if (!startDateTime) throw new Error('Prazo inválido');
-                        const endDateTime = new Date(startDateTime.getTime() + (60 * 60 * 1000)); // 1 hora padrão
-
-                        const event = {
-                            summary: card.name || 'Tarefa sem nome',
-                            description: [
-                                card.category && `Categoria: ${card.category}`,
-                                card.assignedTo && `Responsável: ${card.assignedTo}`,
-                                card.address && `Endereço: ${card.address}`,
-                                card.phone && `Telefone: ${card.phone}`,
-                                card.email && `Email: ${card.email}`,
-                                card.link && `Link: ${card.link}`,
-                                (card.notes && card.notes.length > 0) && `Notas: ${card.notes.map(n => n.text).join('; ')}`,
-                                `Status: ${boardState.columns[card.columnId]?.title || card.columnId}`
-                            ].filter(Boolean).join('\n'),
-                            start: {
-                                dateTime: startDateTime.toISOString(),
-                                timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
-                            },
-                            end: {
-                                dateTime: endDateTime.toISOString(),
-                                timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
-                            },
-                            reminders: {
-                                useDefault: false,
-                                overrides: [
-                                    { method: 'popup', minutes: 30 },
-                                    { method: 'popup', minutes: 1440 } // 1 dia antes
-                                ]
-                            }
-                        };
-
-                        // Verificar se já existe evento (usando card.id como identificador)
-                        let existingEventId = card.googleCalendarEventId;
-                        if (!existingEventId) {
-                            existingEventId = await findExistingEventId(card.id);
-                            if (existingEventId) {
-                                triggerSave({ clients: localRef.current.clients.map(c => c.id === card.id ? { ...c, googleCalendarEventId: existingEventId } : c) });
-                            }
-                        }
-
-                        // Armazenar cardId como propriedade privada para futuras deduplicações
-                        event.extendedProperties = { private: { cardId: card.id } };
-                        if (existingEventId) {
-                            await gapi.client.calendar.events.patch({
-                                calendarId: 'primary',
-                                eventId: existingEventId,
-                                resource: event
-                            });
-                        } else {
-                            const response = await gapi.client.calendar.events.insert({
-                                calendarId: 'primary',
-                                resource: event
-                            });
-                            // Salvar ID do evento no card
-                            triggerSave({ clients: localRef.current.clients.map(c => c.id === card.id ? { ...c, googleCalendarEventId: response.result.id } : c) });
-                        }
-                        synced++;
-                    } catch (err) {
-                        console.error(`Erro ao sincronizar card ${card.id}:`, err);
-                        errors++;
-                    }
-                }
-
-                notify(`Sincronização concluída! ${synced} eventos sincronizados${errors > 0 ? `, ${errors} erros` : ''}`, errors > 0 ? 'error' : 'success');
-            } catch (err) {
-                console.error('Erro na sincronização:', err);
-                notify('Erro ao sincronizar com Google Calendar: ' + (err.message || 'Erro desconhecido'), 'error');
-            } finally {
-                setIsSyncingCalendar(false);
-        lastSyncedSignatureRef.current = computeClientsSignature(clients);
+            if(calendarBusyRef.current)return;
+            if(!readyRef.current || queueRef.current.items.length || recoveryDraftsRef.current.length){
+                setCalendarSyncStatus('Aguardando salvar/recuperar as alterações locais');return;
             }
-        };
-
-        const deleteCalendarEvent = async (eventId) => {
-            if (!eventId) return;
-            if (typeof gapi === 'undefined') return;
-            try {
-                if (!gapi.client.getToken()?.access_token) {
-                    const token = await handleGoogleCalendarAuth();
-                    if (!token && !gapi.client.getToken()?.access_token) return;
-                }
-                await gapi.client.calendar.events.delete({
-                    calendarId: 'primary',
-                    eventId
-                });
-                notify('Evento removido do Google Calendar', 'success');
-            } catch (err) {
-                console.error('Erro ao excluir evento do Calendar:', err);
-                notify('Não foi possível excluir do Google Calendar.', 'error');
-            }
-        };
-
-        /** Extrai campos do texto de descrição (mesmo padrão usado na sincronização Kanban → Calendar). */
-        const parseGoogleEventDescription = (raw) => {
-            const text = (raw || '').trim();
-            const lineValue = (label) => {
-                const re = new RegExp(`^${label}\\s*:\\s*(.+)$`, 'im');
-                const m = text.match(re);
-                return m ? m[1].trim() : '';
-            };
-            const phoneFallback = text.match(/\(?\d{2}\)?\s*\d{4,5}[-.\s]?\d{4}/);
-            const emailFallback = text.match(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/);
-            return {
-                category: lineValue('Categoria'),
-                assignedTo: lineValue('Responsável'),
-                address: lineValue('Endereço'),
-                phone: lineValue('Telefone') || (phoneFallback ? phoneFallback[0].trim() : ''),
-                email: lineValue('Email') || (emailFallback ? emailFallback[0].trim() : ''),
-                link: lineValue('Link'),
-            };
-        };
-
-        const importFromGoogleCalendar = async () => {
-            if (typeof gapi === 'undefined') {
-                notify('Google API não carregada. Recarregue a página.', 'error');
-                return;
-            }
-
-            const defaultColId = getDefaultColumnId();
-            if (!defaultColId) {
-                notify('É necessário ter pelo menos uma coluna para importar.', 'error');
-                return;
-            }
-
-            if (!googleCalendarAuth || !gapi.client.getToken()?.access_token) {
-                const token = await handleGoogleCalendarAuth();
-                if (!token && !gapi.client.getToken()?.access_token) return;
-            }
-
-            setIsSyncingCalendar(true);
+            const columnId=getDefaultColumnId();if(!columnId){if(manual)notify('Crie uma coluna antes de importar.','error');return;}
+            calendarBusyRef.current=true;setIsSyncingCalendar(true);
+            const scope=calendarScope;
+            const reader=calendarReaderRef.current || (calendarReaderRef.current=new KanbanCalendar.Reader());
+            const baseline=localRef.current.clients.map(c=>({...c}));
             try {
                 await initGoogleCalendar();
-
-                const now = new Date();
-                const startOfToday = new Date(now);
-                startOfToday.setHours(0, 0, 0, 0);
-                // Importar apenas a partir da data atual (hoje 00:00) até 1 ano à frente.
-                const timeMin = startOfToday.toISOString();
-                const MS_PER_DAY = 24 * 60 * 60 * 1000;
-                const timeMax = new Date(now.getTime() + 365 * MS_PER_DAY).toISOString();
-
-                const events = [];
-                let eventColors = {};
-                if (gapi.client.calendar.colors?.get) {
-                    try { eventColors = (await gapi.client.calendar.colors.get()).result?.event || {}; }
-                    catch { /* Standard IDs remain available without another permission. */ }
+                const batch=await reader.read(gapi.client.calendar.events,calendarId,new Date(),baseline);
+                if(!batch || calendarScopeRef.current!==scope || calendarReaderRef.current!==reader)return;
+                let colors={};
+                if(gapi.client.calendar.colors?.get)try{colors=(await gapi.client.calendar.colors.get()).result?.event||{};}catch{}
+                if(calendarScopeRef.current!==scope || calendarReaderRef.current!==reader)return;
+                const result=KanbanCalendar.reconcile(localRef.current.clients,batch.items,{baseline,calendarId,colors,columnId,uid,ignored:localRef.current.board.googleCalendarIgnored || []});
+                if(result.created || result.updated){
+                    if(!triggerSave({clients:result.cards}))return;
                 }
-                let pageToken;
-                do {
-                    const response = await gapi.client.calendar.events.list({
-                        calendarId: 'primary',
-                        timeMin,
-                        timeMax,
-                        singleEvents: true,
-                        orderBy: 'startTime',
-                        maxResults: 2500,
-                        ...(pageToken ? { pageToken } : {}),
-                    });
-                    const batch = response.result?.items || [];
-                    events.push(...batch);
-                    pageToken = response.result?.nextPageToken;
-                } while (pageToken);
-
-                if (events.length === 0) {
-                    notify('Nenhum evento encontrado no intervalo (hoje + próximos 365 dias).', 'error');
-                    return;
-                }
-
-                const baseOrder = clients.reduce((m, c) => Math.max(m, c.order || 0), 0);
-                const existingEventIds = new Set(
-                    clients.map((c) => c.googleCalendarEventId).filter(Boolean)
-                );
-
-                const newCards = [];
-                let idx = 0;
-                for (const event of events) {
-                    if (event.status === 'cancelled') continue;
-                    if (!event.id) continue;
-                    const start = event.start?.dateTime || event.start?.date;
-                    if (!start) continue;
-
-                    let deadlineDate;
-                    let deadlineTime = '';
-                    if (event.start.dateTime) {
-                        const d = new Date(event.start.dateTime);
-                        if (d < startOfToday) continue; // segurança extra, evita qualquer coisa anterior a hoje
-                        const y = d.getFullYear();
-                        const mo = String(d.getMonth() + 1).padStart(2, '0');
-                        const day = String(d.getDate()).padStart(2, '0');
-                        deadlineDate = `${y}-${mo}-${day}`;
-                        deadlineTime = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
-                    } else {
-                        // All-day: tratar como meia-noite local para comparação com "hoje"
-                        const d = new Date(`${event.start.date}T00:00:00`);
-                        if (d < startOfToday) continue;
-                        deadlineDate = event.start.date;
-                        deadlineTime = '09:00';
-                    }
-
-                    const parsed = parseGoogleEventDescription(event.description);
-                    const address = parsed.address || (event.location || '').trim();
-                    const link = parsed.link || event.htmlLink || '';
-
-                    newCards.push({
-                        id: uid(),
-                        googleCalendarEventId: event.id,
-                        googleCalendarColor: KanbanSync.calendarColor(event,eventColors),
-                        name: (event.summary || '').trim() || 'Sem nome',
-                        email: parsed.email,
-                        phone: parsed.phone,
-                        category: parsed.category || 'Importado',
-                        assignedTo: parsed.assignedTo,
-                        rating: 4,
-                        columnId: defaultColId,
-                        notes: [],
-                        createdAt: new Date().toISOString(),
-                        lastUpdated: new Date().toISOString(),
-                        address,
-                        activity: 'Interna',
-                        deadlineDate,
-                        deadlineTime,
-                        duration: 'Horas',
-                        link,
-                        value: 0,
-                        isPulsing: true,
-                        order: baseOrder + (++idx),
-                    });
-                }
-
-                if (newCards.length === 0) {
-                    notify('Há eventos na agenda, mas nenhum pôde virar card (ex.: cancelados ou sem data de início).', 'error');
-                    return;
-                }
-
-                const uniqueNew = newCards.filter((c) => !existingEventIds.has(c.googleCalendarEventId));
-
-                const importedColors = new Map(newCards.map(c=>[c.googleCalendarEventId,c.googleCalendarColor]));
-                const colorUpdates = clients.filter(c=>importedColors.has(c.googleCalendarEventId) && (c.googleCalendarColor || '') !== importedColors.get(c.googleCalendarEventId)).length;
-                if (uniqueNew.length === 0 && colorUpdates === 0) {
-                    notify('Nenhum evento novo para importar (todos já estão no quadro ou foram filtrados).', 'success');
-                    return;
-                }
-
-                requestConfirmation(
-                    'Importar do Google Calendar',
-                    `Criar ${uniqueNew.length} cartão(ões) na primeira coluna e atualizar as cores de ${colorUpdates} cartão(ões) vinculado(s)? Suas cores manuais e anotações serão preservadas.`,
-                    () => {
-                        const current = localRef.current.clients;
-                        const linkedEvents = new Set(current.map(c => c.googleCalendarEventId).filter(Boolean));
-                        const incoming = uniqueNew.filter(c => !linkedEvents.has(c.googleCalendarEventId));
-                        const updated = current.map(c=>importedColors.has(c.googleCalendarEventId) && (c.googleCalendarColor || '') !== importedColors.get(c.googleCalendarEventId)
-                            ? {...c,googleCalendarColor:importedColors.get(c.googleCalendarEventId)} : c);
-                        triggerSave({ clients: [...updated, ...incoming] });
-                        notify(`${incoming.length} cartão(ões) importado(s); cores vinculadas atualizadas.`, 'success');
-                    }
-                );
-            } catch (err) {
-                console.error('Erro ao importar do Calendar:', err);
-                notify('Erro ao importar: ' + (err.message || err.result?.error?.message || 'Erro desconhecido'), 'error');
-            } finally {
-                setIsSyncingCalendar(false);
-            }
+                reader.accept(batch);calendarFailuresRef.current=0;
+                setCalendarSyncStatus(`Lido às ${new Date().toLocaleTimeString('pt-BR')} · ${result.created} novo(s), ${result.updated} atualizado(s)${result.conflicts ? ', revisar divergências nos cartões' : ''}. Confira o indicador de salvamento do quadro.`);
+                if(manual)notify('Google lido sem alterar a agenda. Confira o salvamento do quadro.','success');
+            } catch(error){
+                if(calendarScopeRef.current!==scope || calendarReaderRef.current!==reader)return;
+                calendarFailuresRef.current++;
+                const code=error.status || error.result?.error?.code;
+                setCalendarSyncStatus(code===401 ? 'Sessão Google expirada. Conecte novamente; dados preservados.' : 'Falha ao ler Google. Dados preservados; nova tentativa com espera progressiva.');
+                if(code===401)setGoogleCalendarAuth(null);
+                if(manual)notify('Não foi possível ler o Google Calendar. Os cartões foram preservados.','error');
+            } finally {calendarBusyRef.current=false;setIsSyncingCalendar(false);}
         };
+        calendarPullRef.current=importFromGoogleCalendar;
+        useEffect(()=>{
+            calendarReaderRef.current=new KanbanCalendar.Reader();
+            calendarFailuresRef.current=0;
+            if(!googleCalendarAuth)return;
+            let stopped=false,last=0;
+            const tick=(force=false)=>{
+                if(stopped || document.hidden || navigator.onLine===false || calendarBusyRef.current)return;
+                const delay=Math.min(900000,120000*2**Math.min(calendarFailuresRef.current,3));
+                if(Date.now()-last < (force && !calendarFailuresRef.current ? 15000 : delay))return;
+                last=Date.now();void calendarPullRef.current(false);
+            };
+            const focus=()=>tick(true);
+            tick();const timer=setInterval(()=>tick(),15000);
+            window.addEventListener('focus',focus);window.addEventListener('online',focus);document.addEventListener('visibilitychange',focus);
+            return()=>{stopped=true;clearInterval(timer);calendarReaderRef.current=null;window.removeEventListener('focus',focus);window.removeEventListener('online',focus);document.removeEventListener('visibilitychange',focus);};
+        },[googleCalendarAuth,calendarScope]);
 
         useEffect(() => {
             if (!showAddCard) return;
@@ -1583,11 +1323,13 @@
                                     <button onClick={() => document.getElementById('importFile').click()} className="block w-full text-left px-4 py-2 hover:bg-gray-100">Importar JSON</button>
                                     <button onClick={exportToGoogleSheets} className="block w-full text-left px-4 py-2 hover:bg-gray-100">Exportar CSV</button>
                                     <button onClick={importFromGoogleSheets} className="block w-full text-left px-4 py-2 hover:bg-gray-100">Importar Sheets</button>
+                                    <p className="px-4 py-2 text-xs">Google → Kanban · somente leitura<br/>{calendarSyncStatus}</p>
+                                    <label className="block px-4 py-2 text-xs">Calendário Google (ID)<input className="w-full border rounded p-1" key={calendarId} defaultValue={calendarId} onBlur={e=>{const id=e.target.value.trim();if(id && id!==calendarId)triggerSave({board:{...localRef.current.board,googleCalendarId:id}});}} /></label>
                                     <hr className="my-1"/>
                                     <button onClick={()=>{setShowCalendarGuide(true); setShowAdminMenu(false);}} className="block w-full text-left px-4 py-2 hover:bg-gray-100 text-blue-600 font-bold">📖 Guia: Configurar Google Calendar</button>
                                     <button onClick={()=>{ resetGoogleCalendarAuth(); setShowAdminMenu(false); }} className="block w-full text-left px-4 py-2 hover:bg-gray-100 text-orange-600">🔁 Alterar Client ID</button>
-                                    <button onClick={googleCalendarAuth ? syncToGoogleCalendar : handleGoogleCalendarAuth} className="block w-full text-left px-4 py-2 hover:bg-gray-100" disabled={isSyncingCalendar}>
-                                        {isSyncingCalendar ? '🔄 Sincronizando...' : (googleCalendarAuth ? '📅 Sincronizar Google Calendar' : '📅 Conectar Google Calendar')}
+                                    <button onClick={googleCalendarAuth ? () => importFromGoogleCalendar() : handleGoogleCalendarAuth} className="block w-full text-left px-4 py-2 hover:bg-gray-100" disabled={isSyncingCalendar}>
+                                        {isSyncingCalendar ? '🔄 Sincronizando...' : (googleCalendarAuth ? '📅 Atualizar do Google (somente leitura)' : '📅 Conectar Google Calendar')}
                                     </button>
                                     <button
                                         type="button"
@@ -1595,7 +1337,7 @@
                                         className="block w-full text-left px-4 py-2 hover:bg-gray-100 text-green-700 font-semibold"
                                         disabled={isSyncingCalendar}
                                     >
-                                        📥 Importar do Google Calendar
+                                        📥 Importar / atualizar do Google
                                     </button>
                                     <hr className="my-1"/>
                                     <button
@@ -1816,6 +1558,7 @@
                                             {group.cards.map(c => (
                                             <Card key={c.id} card={c} compact={compactCards} pulseEnabled={pulseEnabled} now={Math.max(cardClock,Date.now())}
                                                 onColorChange={color=>changeCardColor(c.id,color)}
+                                                onUseGoogle={()=>useGoogleVersion(c.id)}
                                                 onDragStart={handleDragStart} onFileDrop={handleFileDrop}
                                                 onArchive={()=>changeArchiveState(c.id)} onRestore={()=>changeArchiveState(c.id,true)} onDelete={()=>deleteCard(c.id)} onUpdate={()=>updateOverdueCard(c.id)}
                                                 onClick={()=>{setEditingCardId(c.id); setShowAddCard(true);}} />
@@ -2199,7 +1942,7 @@
                                   <li>Uma janela do Google abrirá pedindo permissão</li>
                                   <li>Selecione sua conta Google</li>
                                   <li>Clique em <strong>"Permitir"</strong> para dar acesso ao calendário</li>
-                                  <li>Pronto! Agora você pode sincronizar seus cards com prazo</li>
+                                  <li>Pronto! O Google Calendar atualiza o Kanban; o quadro não altera a agenda.</li>
                               </ol>
                           </div>
 
@@ -2208,10 +1951,10 @@
                               <h3 className="font-bold text-lg mb-2 text-yellow-800">💡 Dicas Importantes:</h3>
                               <ul className="list-disc list-inside space-y-1 text-yellow-700">
                                   <li>O limite gratuito é de <strong>1 milhão de requisições por dia</strong> - mais que suficiente!</li>
-                                  <li>Os eventos são criados no seu calendário principal do Google</li>
+                                  <li>O calendário de origem é escolhido pelo ID no menu Opções; o padrão é Pepper Hat Club.</li>
                                   <li>Você pode editar/excluir eventos diretamente no Google Calendar</li>
-                                  <li>Se atualizar um card aqui, sincronize novamente para atualizar o evento</li>
-                                  <li>Cards sem prazo (deadlineDate) não serão sincronizados</li>
+                                  <li>Editar ou excluir um cartão no Kanban não altera o evento no Google. Ajustes na agenda devem ser feitos no Google Calendar.</li>
+                                  <li>A sincronização funciona enquanto o quadro estiver aberto, visível e conectado.</li>
                               </ul>
                           </div>
 
@@ -2429,6 +2172,7 @@
           };
           return (
               <form onSubmit={e=>{e.preventDefault();submitCard();}}>
+                  {formData.googleCalendarSource && <details className="calendar-original"><summary>Texto original do Google Calendar (somente leitura)</summary><p>{formData.googleCalendarSource.originalTitle ?? formData.googleCalendarSource.name}</p><p>{formData.googleCalendarSource.deadlineDate} {formData.googleCalendarSource.deadlineTime} → {formData.googleCalendarSource.endDate} {formData.googleCalendarSource.endTime}</p><p>{formData.googleCalendarSource.location}</p><div style={{whiteSpace:'pre-wrap',overflowWrap:'anywhere'}}>{formData.googleCalendarSource.description}</div></details>}
                   {voiceAvailable && <p id="voice-hint" className="voice-hint">Voz: campos com borda azul aceitam ditado. Mantenha pressionado para falar.</p>}
                   <p className="voice-status" role="status">{voiceStatus}</p>
                   <label className="field-label">Coluna<select className="w-full border p-2 rounded mb-4" value={formData.columnId || ''} onChange={e=>h('columnId',e.target.value)} required><option value="" disabled>Escolha a coluna</option>{columns.map(col=><option key={col.id} value={col.id}>{col.title}</option>)}</select></label>
@@ -2716,7 +2460,7 @@
           </div>;
       }
 
-      function Card({ card, compact, pulseEnabled = true, now = Date.now(), onDragStart, onFileDrop, onClick, onArchive, onRestore, onDelete, onUpdate, onColorChange }) {
+      function Card({ card, compact, pulseEnabled = true, now = Date.now(), onDragStart, onFileDrop, onClick, onArchive, onRestore, onDelete, onUpdate, onColorChange, onUseGoogle }) {
           const [hovered, setHovered] = useState(false);
           const [focused, setFocused] = useState(false);
           const [colorMenuOpen, setColorMenuOpen] = useState(false);
@@ -2774,6 +2518,8 @@
                       )}
                   </div>
 
+                  {card.googleCalendarConflicts?.length > 0 && <div className="card-meta" role="status">Google: revisar {card.googleCalendarConflicts.join(', ')}. <button type="button" onClick={e=>{e.stopPropagation();onUseGoogle?.();}}>Usar versão do Google</button></div>}
+                  {['cancelled','unavailable'].includes(card.googleCalendarStatus) && <div className="card-meta" role="status">{card.googleCalendarStatus === 'cancelled' ? 'Evento excluído/cancelado no Google · cartão preservado' : 'Evento indisponível no Google · cartão preservado'}</div>}
                   {card.customerName && <div className="card-customer">{card.customerName}</div>}
                   {!compact && <div className="card-meta">
                       {isRecent && <span className="card-recent-label" title="Atualizado nas últimas 48 horas">{compact ? 'Recente' : 'Atualizado recentemente'}</span>}
