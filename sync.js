@@ -5,6 +5,24 @@
   const canonical = value => JSON.stringify(value, (_, item) => object(item)
     ? Object.fromEntries(Object.keys(item).sort().map(key => [key, item[key]])) : item);
   const equal = (a, b) => a === b || canonical(a) === canonical(b);
+  const cardColors = [
+    {name:'Banana',value:'#f6bf26'}, {name:'Manjericão',value:'#0b8043'},
+    {name:'Grafite',value:'#616161'}, {name:'Petróleo',value:'#28768a'},
+    {name:'Coral',value:'#d66c51'}, {name:'Chocolate',value:'#795548'}
+  ];
+  const googleColors = {'1':'#7986cb','2':'#33b679','3':'#8e24aa','4':'#e67c73','5':'#f6bf26','6':'#f4511e','7':'#039be5','8':'#616161','9':'#3f51b5','10':'#0b8043','11':'#d50000'};
+  const validColor = value => typeof value === 'string' && /^#[0-9a-f]{6}$/i.test(value);
+  function calendarColor(event, colors = {}) {
+    const value = colors[event.colorId]?.background || googleColors[event.colorId];
+    return validColor(value) ? value.toLowerCase() : '';
+  }
+  function cardSurface(card) {
+    const color = validColor(card.cardColor) ? card.cardColor : validColor(card.googleCalendarColor) ? card.googleCalendarColor : '';
+    if (!color) return '';
+    // Only tint the surface. Importance never fades the text on coloured cards.
+    const strength = .10 * (card.rating === 0 ? .3 : Math.min(5, Math.max(1, Number(card.rating) || 5)) / 5);
+    return '#' + color.slice(1).match(/../g).map(v=>Math.round(255*(1-strength)+parseInt(v,16)*strength).toString(16).padStart(2,'0')).join('');
+  }
   function prepareFirestoreData(value, path = 'documento') {
     if (value === undefined) {
       const error = new Error('Valor indefinido em ' + path);
@@ -129,6 +147,7 @@
         if (card[field] !== undefined && typeof card[field] !== 'string') fail(field + ' no cartão ' + card.id);
       }
       if (card.rating !== undefined && (!Number.isInteger(card.rating) || card.rating < 0 || card.rating > 5)) fail('importância');
+      for (const field of ['cardColor','googleCalendarColor']) if (card[field] !== undefined && card[field] !== '' && !validColor(card[field])) fail('cor do cartão');
       for (const field of ['value','order']) if (card[field] !== undefined && !Number.isFinite(card[field])) fail(field);
       if (card.isPulsing !== undefined && typeof card.isPulsing !== 'boolean') fail('pulso');
       if (card.deadlineDate && !deadlineDate(card)) fail('prazo do cartão ' + card.id);
@@ -281,6 +300,6 @@
     }
     discard() { clearTimeout(this.timer); this.items = []; this.error = null; this.onChange(this.items); }
   }
-  root.KanbanSync = { merge, apply, SaveQueue, deadlineDate, validateBackup, DraftJournal, resolveCard, linkCustomer, validateCustomer, isArchived, isOverdue, archiveCard, restoreCard, preserveArchivedColumns, removeColumn, prepareFirestoreData, saveErrorMessage };
+  root.KanbanSync = { merge, apply, SaveQueue, deadlineDate, validateBackup, DraftJournal, resolveCard, linkCustomer, validateCustomer, isArchived, isOverdue, archiveCard, restoreCard, preserveArchivedColumns, removeColumn, prepareFirestoreData, saveErrorMessage, cardColors, calendarColor, cardSurface };
   if (typeof module !== 'undefined') module.exports = root.KanbanSync;
 })(typeof window === 'undefined' ? globalThis : window);

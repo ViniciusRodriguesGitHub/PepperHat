@@ -57,6 +57,17 @@ button,select,a,input,textarea { touch-action:manipulation; }
 .card-contacts { margin-top:2px; }
 .task-card [class*="text-[10px]"] { font-size:12px; }
 .task-card:focus-within { border-color:var(--accent)!important; }
+.workspace .task-card { background:var(--card-surface,#fff); padding-right:32px!important; }
+.card-item { position:relative; }
+.card-color-menu>summary { position:absolute; right:3px; top:2px; display:flex; align-items:center; justify-content:center; width:26px; height:24px; border-radius:4px; color:#244957; background:#ffffffdf; cursor:pointer; list-style:none; font-size:20px; line-height:1; }
+.card-color-menu>summary::-webkit-details-marker { display:none; }
+.card-color-menu[open]>summary { background:#244957; color:#fff; }
+.card-color-picker { display:flex; flex-direction:column; gap:5px; margin-top:4px; padding:8px; border:1px solid #91aab5; border-radius:6px; background:#fff; color:#243e49; font-size:12px; }
+.card-color-swatches { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:4px; }
+.card-color-picker button { display:flex; align-items:center; gap:5px; min-height:44px; padding:6px; text-align:left; border:1px solid #c7d4da; border-radius:4px; background:#f7fafb; color:#243e49; font-size:11px; }
+.card-color-picker button[aria-pressed="true"] { border:2px solid #244957; padding:5px; background:#e9f1f4; font-weight:700; }
+.card-color-swatches span { width:16px; height:16px; border:1px solid; border-radius:4px; flex:none; }
+.card-color-menu summary:focus-visible,.card-color-picker button:focus-visible { outline:2px solid #14667e; outline-offset:2px; }
 .task-card button { min-width:20px; min-height:20px; padding:0 2px; }
 .card-deadline { display:inline-block; margin-left:4px; color:#425d67; font-size:10px; line-height:1.2; }
 .card-deadline.deadline-overdue { color:#9b3428; background:#fff0eb; padding:0 3px; }

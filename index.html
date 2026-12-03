@@ -604,6 +604,10 @@
         };
 
         // Actions
+        const changeCardColor = (id, color) => {
+            if (color !== '' && !/^#[0-9a-f]{6}$/i.test(color)) return;
+            triggerSave({clients:localRef.current.clients.map(card=>card.id === id ? {...card,cardColor:color,lastUpdated:new Date().toISOString()} : card)});
+        };
         const handleDragStart = (e, id) => { setDraggedItem(id); e.dataTransfer.effectAllowed='move'; e.dataTransfer.setData('text', id); };
         const changeArchiveState = (id, restore = false) => {
             const current = localRef.current.clients.find(card=>card.id === id);
@@ -991,11 +995,13 @@
         const computeClientsSignature = useCallback((list) => {
             return JSON.stringify(list.filter(c=>!KanbanSync.isArchived(c)).map(c => ({
                 id: c.id,
-                lastUpdated: c.lastUpdated,
                 eventId: c.googleCalendarEventId,
                 deadline: c.deadlineDate,
                 time: c.deadlineTime,
-                contact: KanbanSync.resolveCard(c, customers)
+                contact: (() => {
+                    const {cardColor, googleCalendarColor, lastUpdated, ...exported} = KanbanSync.resolveCard(c, customers);
+                    return exported;
+                })()
             })));
         }, [customers]);
         const resetGoogleCalendarAuth = useCallback(() => {
@@ -1202,7 +1208,7 @@
                         // Armazenar cardId como propriedade privada para futuras deduplicações
                         event.extendedProperties = { private: { cardId: card.id } };
                         if (existingEventId) {
-                            await gapi.client.calendar.events.update({
+                            await gapi.client.calendar.events.patch({
                                 calendarId: 'primary',
                                 eventId: existingEventId,
                                 resource: event
@@ -1301,6 +1307,11 @@
                 const timeMax = new Date(now.getTime() + 365 * MS_PER_DAY).toISOString();
 
                 const events = [];
+                let eventColors = {};
+                if (gapi.client.calendar.colors?.get) {
+                    try { eventColors = (await gapi.client.calendar.colors.get()).result?.event || {}; }
+                    catch { /* Standard IDs remain available without another permission. */ }
+                }
                 let pageToken;
                 do {
                     const response = await gapi.client.calendar.events.list({
@@ -1360,6 +1371,7 @@
                     newCards.push({
                         id: uid(),
                         googleCalendarEventId: event.id,
+                        googleCalendarColor: KanbanSync.calendarColor(event,eventColors),
                         name: (event.summary || '').trim() || 'Sem nome',
                         email: parsed.email,
                         phone: parsed.phone,
@@ -1389,20 +1401,24 @@
 
                 const uniqueNew = newCards.filter((c) => !existingEventIds.has(c.googleCalendarEventId));
 
-                if (uniqueNew.length === 0) {
+                const importedColors = new Map(newCards.map(c=>[c.googleCalendarEventId,c.googleCalendarColor]));
+                const colorUpdates = clients.filter(c=>importedColors.has(c.googleCalendarEventId) && (c.googleCalendarColor || '') !== importedColors.get(c.googleCalendarEventId)).length;
+                if (uniqueNew.length === 0 && colorUpdates === 0) {
                     notify('Nenhum evento novo para importar (todos já estão no quadro ou foram filtrados).', 'success');
                     return;
                 }
 
                 requestConfirmation(
                     'Importar do Google Calendar',
-                    `Encontramos ${uniqueNew.length} evento(s) novo(s). Criar cards na primeira coluna?`,
+                    `Criar ${uniqueNew.length} cartão(ões) na primeira coluna e atualizar as cores de ${colorUpdates} cartão(ões) vinculado(s)? Suas cores manuais e anotações serão preservadas.`,
                     () => {
                         const current = localRef.current.clients;
                         const linkedEvents = new Set(current.map(c => c.googleCalendarEventId).filter(Boolean));
                         const incoming = uniqueNew.filter(c => !linkedEvents.has(c.googleCalendarEventId));
-                        triggerSave({ clients: [...current, ...incoming] });
-                        notify(`${incoming.length} card(s) importado(s)!`, 'success');
+                        const updated = current.map(c=>importedColors.has(c.googleCalendarEventId) && (c.googleCalendarColor || '') !== importedColors.get(c.googleCalendarEventId)
+                            ? {...c,googleCalendarColor:importedColors.get(c.googleCalendarEventId)} : c);
+                        triggerSave({ clients: [...updated, ...incoming] });
+                        notify(`${incoming.length} cartão(ões) importado(s); cores vinculadas atualizadas.`, 'success');
                     }
                 );
             } catch (err) {
@@ -1799,6 +1815,7 @@
                                             {cardGrouping !== 'none' && <div className="card-group-label">{group.label}</div>}
                                             {group.cards.map(c => (
                                             <Card key={c.id} card={c} compact={compactCards} pulseEnabled={pulseEnabled} now={Math.max(cardClock,Date.now())}
+                                                onColorChange={color=>changeCardColor(c.id,color)}
                                                 onDragStart={handleDragStart} onFileDrop={handleFileDrop}
                                                 onArchive={()=>changeArchiveState(c.id)} onRestore={()=>changeArchiveState(c.id,true)} onDelete={()=>deleteCard(c.id)} onUpdate={()=>updateOverdueCard(c.id)}
                                                 onClick={()=>{setEditingCardId(c.id); setShowAddCard(true);}} />
@@ -2688,20 +2705,33 @@
           };
       }
 
-      function Card({ card, compact, pulseEnabled = true, now = Date.now(), onDragStart, onFileDrop, onClick, onArchive, onRestore, onDelete, onUpdate }) {
+      function CardColorPicker({card, onChange}) {
+          return <div className="card-color-picker" role="group" aria-label="Colorir cartão">
+              <strong>Colorir cartão</strong>
+              <div className="card-color-swatches">{KanbanSync.cardColors.map(color=><button type="button" key={color.value} aria-pressed={card.cardColor === color.value} onClick={()=>onChange(color.value)}>
+                  <span aria-hidden="true" style={{background:KanbanSync.cardSurface({cardColor:color.value,rating:5}),borderColor:color.value}} />{color.name}
+              </button>)}</div>
+              <button type="button" aria-pressed={!card.cardColor} onClick={()=>onChange('')}>Usar cor do calendário</button>
+              <button type="button" aria-pressed={card.cardColor === '#ffffff'} onClick={()=>onChange('#ffffff')}>Sem cor</button>
+          </div>;
+      }
+
+      function Card({ card, compact, pulseEnabled = true, now = Date.now(), onDragStart, onFileDrop, onClick, onArchive, onRestore, onDelete, onUpdate, onColorChange }) {
           const [hovered, setHovered] = useState(false);
           const [focused, setFocused] = useState(false);
+          const [colorMenuOpen, setColorMenuOpen] = useState(false);
           const showDetails = !compact || hovered || focused;
 
           const {diffDays, isInactive, isRecent, pulseDuration, pulseColor} = getCardSignals(card, now);
           const durationColor = {Minutos:'#22864c', Horas:'#b58a12', Dia:'#3275cc', Dias:'#263238'}[card.duration];
+          const surface = KanbanSync.cardSurface(card);
           return (
               <div className="card-item">
               <div data-card-id={card.id} role="button" tabIndex={0} aria-label={`Abrir cartão: ${card.name}${card.customerName ? ` · Cliente: ${card.customerName}` : ''}`} draggable onDragStart={e => onDragStart(e, card.id)} onClick={onClick}
                     onKeyDown={e=>{if(e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')){e.preventDefault();onClick();}}}
                    onDragOver={e=>e.preventDefault()} onDrop={e=>onFileDrop(e, card.id)}
                    data-inactive={isInactive} data-duration={durationColor ? card.duration : undefined}
-                   style={{'--card-duration-color':durationColor, opacity:compact ? (card.rating === 0 ? 0.3 : Math.min(5, Math.max(1, Number(card.rating) || 5)) / 5) : 1}}
+                   style={{'--card-duration-color':durationColor, '--card-surface':surface || '#ffffff', opacity:surface ? 1 : compact ? (card.rating === 0 ? 0.3 : Math.min(5, Math.max(1, Number(card.rating) || 5)) / 5) : 1}}
                    onMouseEnter={()=>setHovered(true)} onMouseLeave={()=>setHovered(false)}
                    onFocusCapture={()=>setFocused(true)} onBlurCapture={e=>{if(!e.currentTarget.contains(e.relatedTarget))setFocused(false);}}
                    className={`task-card bg-white p-3 rounded border border-gray-200 cursor-pointer ${compact ? 'card-compact' : ''}`}
@@ -2765,6 +2795,10 @@
                   )}
                   {isInactive && <div className="card-meta card-inactivity" title={`Sem atualização há ${diffDays} dias`}>{compact ? `Inativo · ${diffDays}d` : `Sem atualização há ${diffDays} dias`}</div>}
               </div>
+                  {onColorChange && <details className="card-color-menu" onToggle={e=>setColorMenuOpen(e.currentTarget.open)} onClick={e=>e.stopPropagation()} onKeyDown={e=>{if(e.key==='Escape'){e.preventDefault();e.currentTarget.open=false;e.currentTarget.querySelector('summary').focus();}}}>
+                      <summary aria-label={`Opções do cartão: ${card.name}`} title="Opções do cartão">⋯</summary>
+                      {colorMenuOpen && <CardColorPicker card={card} onChange={onColorChange} />}
+                  </details>}
                   {(KanbanSync.isArchived(card) || KanbanSync.isOverdue(card,now)) && <div className="card-archive-actions" onClick={e=>e.stopPropagation()}>
                       <span>{KanbanSync.isArchived(card) ? 'Arquivado' : 'Atrasado'}</span>
                       {KanbanSync.isArchived(card)
