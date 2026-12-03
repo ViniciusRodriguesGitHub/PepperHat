@@ -2073,11 +2073,12 @@
           const normalizeInitialData = (d) => {
               const v = Number(d?.value || 0) || 0;
               const valueKind = d?.valueKind || (v < 0 ? 'despesa' : 'receita');
-              return { ...(d || {}), value: v, valueKind };
+              return KanbanCalendar.editableDetails({ ...(d || {}), value: v, valueKind });
           };
           const originalData = useRef(initialData);
           const [formData, setFormData] = useState(() => normalizeInitialData(initialData));
           const [note, setNote] = useState('');
+          const [editingNote, setEditingNote] = useState(null);
           const [customerEditor, setCustomerEditor] = useState(null);
           const linkedCustomer = customers.find(c=>c.id === formData.customerId);
           const contactData = linkedCustomer || formData;
@@ -2158,6 +2159,10 @@
               };
           }, []);
           const submitCard = archiveAction => {
+                  if (editingNote) {
+                      alert('Salve ou cancele a edição da anotação antes de salvar o cartão.');
+                      return;
+                  }
                   if (customerEditor) {
                       alert('Salve ou cancele a edição do cliente antes de salvar o cartão.');
                       return;
@@ -2172,7 +2177,6 @@
           };
           return (
               <form onSubmit={e=>{e.preventDefault();submitCard();}}>
-                  {formData.googleCalendarSource && <details className="calendar-original"><summary>Texto original do Google Calendar (somente leitura)</summary><p>{formData.googleCalendarSource.originalTitle ?? formData.googleCalendarSource.name}</p><p>{formData.googleCalendarSource.deadlineDate} {formData.googleCalendarSource.deadlineTime} → {formData.googleCalendarSource.endDate} {formData.googleCalendarSource.endTime}</p><p>{formData.googleCalendarSource.location}</p><div style={{whiteSpace:'pre-wrap',overflowWrap:'anywhere'}}>{formData.googleCalendarSource.description}</div></details>}
                   {voiceAvailable && <p id="voice-hint" className="voice-hint">Voz: campos com borda azul aceitam ditado. Mantenha pressionado para falar.</p>}
                   <p className="voice-status" role="status">{voiceStatus}</p>
                   <label className="field-label">Coluna<select className="w-full border p-2 rounded mb-4" value={formData.columnId || ''} onChange={e=>h('columnId',e.target.value)} required><option value="" disabled>Escolha a coluna</option>{columns.map(col=><option key={col.id} value={col.id}>{col.title}</option>)}</select></label>
@@ -2351,7 +2355,8 @@
                   </div>
                     <div className="bg-gray-50 p-3 rounded border mb-4 text-left" style={{ minWidth: 0 }}>
                     <label className="text-xs font-bold text-gray-500 text-left w-full block">✏️ ANOTAÇÕES</label>
-                    <div className="h-24 overflow-y-auto mb-2 text-sm space-y-1 text-left">
+                    <p className="text-xs text-gray-600 mb-2">Salve o cartão para confirmar as alterações nas anotações.</p>
+                    <div className="max-h-80 overflow-y-auto mb-2 text-sm space-y-2 text-left">
                       {(formData.notes||[]).map((n,i)=>{
                         let prefix = '';
                         if (n.timestamp) {
@@ -2373,15 +2378,31 @@
                         };
                         return (
                           <div key={i} className="bg-white p-1 rounded border flex items-start justify-between gap-1">
-                            <div className="flex-1">
+                            <div className="flex-1 min-w-0">
+                              {n.kind==='google-calendar-description' && <div className="text-xs font-bold">Detalhes do evento <span className="font-normal">· edição somente neste cartão</span></div>}
                               {prefix && <span className="text-[10px] text-gray-400 font-mono mr-1">{prefix}</span>}
-                              <span>{n.text}</span>
+                              {editingNote?.index===i ? <div>
+                                <textarea autoFocus aria-label={n.kind==='google-calendar-description' ? 'Editar detalhes do evento' : 'Editar anotação'} className="w-full border p-2 rounded" rows="5" value={editingNote.text} onChange={e=>setEditingNote({...editingNote,text:e.target.value})} />
+                                <button type="button" className="border rounded p-2 mr-2" onClick={()=>{
+                                  h('notes',(formData.notes || []).map((item,index)=>index===i ? {...item,text:editingNote.text} : item));
+                                  setEditingNote(null);
+                                }}>Salvar anotação</button>
+                                <button type="button" className="border rounded p-2" onClick={()=>setEditingNote(null)}>Cancelar edição</button>
+                              </div> : <div style={{whiteSpace:'pre-wrap',overflowWrap:'anywhere'}}>{n.text || <span className="text-gray-500">Sem texto</span>}</div>}
+                              {n.kind==='google-calendar-description' && formData.googleCalendarConflicts?.includes('Detalhes') && <div role="status" className="border rounded p-2 mt-2">
+                                <p>Os detalhes também mudaram no Google. Seu texto foi preservado.</p>
+                                <details><summary>Ver texto do Google</summary><div style={{whiteSpace:'pre-wrap',overflowWrap:'anywhere'}}>{formData.googleCalendarSource.description || 'Sem texto'}</div></details>
+                                <button type="button" disabled={!!editingNote} className="border rounded p-2 mr-2" onClick={()=>setFormData(p=>KanbanCalendar.resolveDetails(p,false))}>Manter meu texto</button>
+                                <button type="button" disabled={!!editingNote} className="border rounded p-2" onClick={()=>{if(confirm('Substituir os detalhes deste cartão pelo texto do Google?'))setFormData(p=>KanbanCalendar.resolveDetails(p,true));}}>Usar texto do Google</button>
+                              </div>}
                             </div>
+                            <button type="button" disabled={!!editingNote} className="border rounded p-2" aria-label={n.kind==='google-calendar-description' ? 'Editar detalhes do evento' : `Editar anotação ${i+1}`} onClick={()=>setEditingNote({index:i,text:n.text})}>Editar</button>
                             <button
                               type="button"
+                              disabled={!!editingNote || n.kind==='google-calendar-description'}
                               onClick={handleDeleteNote}
                               className="ml-1 text-[10px] text-red-400 hover:text-red-600 flex-shrink-0"
-                              title="Excluir anotação"
+                              title={n.kind==='google-calendar-description' ? 'Para esvaziar os detalhes, edite o texto' : 'Excluir anotação'}
                             >
                               🗑️
                             </button>

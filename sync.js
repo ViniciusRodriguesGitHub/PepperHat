@@ -152,12 +152,14 @@
       for (const field of ['cardColor','googleCalendarColor']) if (card[field] !== undefined && card[field] !== '' && !validColor(card[field])) fail('cor do cartão');
       for (const field of ['googleCalendarId','googleCalendarStatus']) if (card[field] !== undefined && typeof card[field] !== 'string') fail('origem do calendário');
       if (card.googleCalendarSource !== undefined && (!object(card.googleCalendarSource) || Object.values(card.googleCalendarSource).some(v=>typeof v !== 'string'))) fail('texto original do calendário');
-      if (card.googleCalendarConflicts !== undefined && (!strings(card.googleCalendarConflicts) || card.googleCalendarConflicts.some(v=>!['Nome','Prazo','Endereço'].includes(v)))) fail('divergências do calendário');
+      if (card.googleCalendarConflicts !== undefined && (!strings(card.googleCalendarConflicts) || card.googleCalendarConflicts.some(v=>!['Nome','Prazo','Endereço','Detalhes'].includes(v)))) fail('divergências do calendário');
       for (const field of ['value','order']) if (card[field] !== undefined && !Number.isFinite(card[field])) fail(field);
       if (card.isPulsing !== undefined && typeof card.isPulsing !== 'boolean') fail('pulso');
       if (card.deadlineDate && !deadlineDate(card)) fail('prazo do cartão ' + card.id);
       if (card.deadlineTime && !card.deadlineDate) fail('horário sem data');
       if (card.notes !== undefined && (!Array.isArray(card.notes) || card.notes.some(n => !object(n) || typeof n.text !== 'string' || (n.id !== undefined && typeof n.id !== 'string') || (n.timestamp !== undefined && typeof n.timestamp !== 'string')))) fail('anotações');
+      const detailsNotes=(card.notes || []).filter(n=>n.kind==='google-calendar-description');
+      if(detailsNotes.length>1 || detailsNotes.some(n=>n.googleBase!==undefined && typeof n.googleBase!=='string'))fail('detalhes editáveis do calendário');
       const noteIds = (card.notes || []).filter(n => n.id !== undefined).map(n => n.id);
       if (new Set(noteIds).size !== noteIds.length) fail('identificadores de anotações');
     }

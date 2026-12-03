@@ -19,7 +19,20 @@
       location:typeof event.location === 'string' ? event.location : '',
       color:root.KanbanSync.calendarColor(event,colors),status:event.status || 'confirmed'};
   }
+  function editableDetails(card) {
+    if (!card.googleCalendarSource || (card.notes || []).some(n=>n.kind==='google-calendar-description')) return card;
+    const text=card.googleCalendarSource.description || '';
+    return {...card,notes:[...(card.notes || []),{kind:'google-calendar-description',text,googleBase:text}]};
+  }
+  function resolveDetails(card, useGoogle) {
+    card=editableDetails(card);
+    const text=card.googleCalendarSource?.description || '';
+    return {...card,notes:(card.notes || []).map(n=>n.kind==='google-calendar-description'
+      ? {...n,text:useGoogle ? text : n.text,googleBase:text} : n),
+      googleCalendarConflicts:(card.googleCalendarConflicts || []).filter(c=>c!=='Detalhes')};
+  }
   function mergeSource(card, next, baseline = card, force = false) {
+    if(next.status!=='cancelled' && next.status!=='unavailable')card=editableDetails(card);
     const old = card.googleCalendarSource || baseline;
     const conflicts = [];
     const result = {...card,googleCalendarSource:next,googleCalendarStatus:next.status};
@@ -37,6 +50,15 @@
       else conflicts.push('Endereço');
     }
     result.googleCalendarColor = next.color;
+    // Keep the description's common base until the user resolves a real divergence.
+    const withDetails=editableDetails(result);
+    result.notes=(withDetails.notes || []).map(n=>{
+      if(n.kind!=='google-calendar-description')return n;
+      const remote=next.description || '';
+      if(force || n.text===n.googleBase || n.text===remote)return {...n,text:remote,googleBase:remote};
+      if(remote!==n.googleBase)conflicts.push('Detalhes');
+      return n;
+    });
     result.googleCalendarConflicts = conflicts;
     return result;
   }
@@ -66,10 +88,10 @@
       if(linked.has(event.id)||baseLinks.has(event.id)||event.status==='cancelled'||event.status==='unavailable')continue;
       if(dismissed.has(JSON.stringify([calendarId,event.id])))continue;
       const next=source(event,colors);if(!columnId||!next.deadlineDate||next.deadlineDate<today||next.deadlineDate>horizon)continue;
-      cards.push({id:uid(),name:next.name,columnId,googleCalendarEventId:event.id,googleCalendarId:calendarId,
+      cards.push(editableDetails({id:uid(),name:next.name,columnId,googleCalendarEventId:event.id,googleCalendarId:calendarId,
         googleCalendarSource:next,googleCalendarStatus:next.status,googleCalendarColor:next.color,googleCalendarConflicts:[],
         deadlineDate:next.deadlineDate,deadlineTime:next.deadlineTime,address:next.location,link:event.htmlLink || '',category:'Importado',rating:4,
-        notes:[],value:0,activity:'Interna',duration:'Horas',createdAt:now.toISOString(),lastUpdated:now.toISOString(),order:++order});created++;
+        notes:[],value:0,activity:'Interna',duration:'Horas',createdAt:now.toISOString(),lastUpdated:now.toISOString(),order:++order}));created++;
     }
     return {cards,updated,created,conflicts};
   }
@@ -107,6 +129,6 @@
     }
     accept(batch){this.cursor=batch.cursor;this.day=batch.day;}
   }
-  root.KanbanCalendar={boundary,source,mergeSource,reconcile,Reader};
+  root.KanbanCalendar={boundary,source,mergeSource,reconcile,editableDetails,resolveDetails,Reader};
   if(typeof module!=='undefined')module.exports=root.KanbanCalendar;
 })(typeof window==='undefined'?globalThis:window);
