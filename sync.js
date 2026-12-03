@@ -116,6 +116,7 @@
     if (!object(data) || !object(data.boardState) || !Array.isArray(data.clients)) fail('quadro e lista de cartões');
     const board = data.boardState;
     if (board.googleCalendarId !== undefined && typeof board.googleCalendarId !== 'string') fail('calendário de origem');
+    if (board.googleCalendarDays !== undefined && ![30,90,366].includes(board.googleCalendarDays)) fail('período de importação');
     if (!object(board.columns) || !Array.isArray(board.columnOrder)) fail('colunas');
     const strings = list => Array.isArray(list) && list.every(v => typeof v === 'string');
     if(board.googleCalendarIgnored !== undefined && !strings(board.googleCalendarIgnored))fail('eventos ignorados');

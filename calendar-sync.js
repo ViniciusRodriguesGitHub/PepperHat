@@ -9,6 +9,16 @@
     const p = Object.fromEntries(new Intl.DateTimeFormat('en-CA',{timeZone:zone,year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).formatToParts(new Date(value.dateTime)).map(p=>[p.type,p.value]));
     return {date:`${p.year}-${p.month}-${p.day}`,time:`${p.hour}:${p.minute}`};
   }
+  const importDays=value=>[30,90,366].includes(value)?value:366;
+  function readError(error) {
+    const code=Number(error?.status || error?.result?.error?.code || 0);
+    const reason=error?.result?.error?.errors?.[0]?.reason || '';
+    if(code===401)return {pause:true,auth:true,message:'Sessão Google expirada. Conecte novamente; cartões preservados.'};
+    if(code===429 || (code===403 && /rateLimitExceeded|userRateLimitExceeded|quotaExceeded/.test(reason)))return {pause:false,message:'Limite de consultas do Google atingido. Nova tentativa com espera progressiva; cartões preservados.'};
+    if(code===403 || code===404)return {pause:true,message:'Sem acesso ao calendário. Confira o ID e as permissões e tente novamente; cartões preservados.'};
+    if(code===400)return {pause:true,message:'O Google recusou a consulta. Confira a configuração e tente novamente; cartões preservados.'};
+    return {pause:false,message:'Falha ao ler o Google. Nova tentativa com espera progressiva; cartões preservados.'};
+  }
   function source(event, colors, previous = {}) {
     if (event.status === 'cancelled' || event.status === 'unavailable') return {...previous,status:event.status};
     const start = boundary(event.start),end = boundary(event.end);
@@ -62,7 +72,7 @@
     result.googleCalendarConflicts = conflicts;
     return result;
   }
-  function reconcile(current, events, {baseline=current,calendarId,colors={},columnId,uid,ignored=[],now=new Date()}) {
+  function reconcile(current, events, {baseline=current,calendarId,colors={},columnId,uid,ignored=[],now=new Date(),days=366}) {
     const byEvent = new Map(events.filter(e=>e.id).map(e=>[e.id,e]));
     const before = new Map(baseline.map(c=>[c.id,c]));
     const linked = new Set();let updated=0,created=0,conflicts=0;
@@ -79,7 +89,7 @@
       return next;
     });
     const today=boundary({dateTime:now.toISOString()}).date;
-    const horizon=boundary({dateTime:new Date(now.getTime()+366*86400000).toISOString()}).date;
+    const horizon=boundary({dateTime:new Date(now.getTime()+importDays(days)*86400000).toISOString()}).date;
     const baseLinks=new Set(baseline.filter(c=>!c.googleCalendarId||c.googleCalendarId===calendarId).map(c=>c.googleCalendarEventId));
     let order=current.reduce((m,c)=>Math.max(m,c.order||0),0);
     const dismissed=new Set(ignored);
@@ -96,39 +106,44 @@
     return {cards,updated,created,conflicts};
   }
   class Reader {
-    constructor(){this.cursor='';this.day='';this.busy=false;}
-    async read(api,calendarId,now=new Date(),linked=[]){
+    constructor(){this.cursor='';this.day='';this.scope='';this.busy=false;}
+    async read(api,calendarId,now=new Date(),linked=[],days=366){
       if(this.busy)return null;
       this.busy=true;
       try {
         const day=boundary({dateTime:now.toISOString()}).date;
-        let cursor=this.day===day?this.cursor:'';
+        const scope=JSON.stringify([calendarId,importDays(days)]);
+        const endDay=boundary({dateTime:new Date(now.getTime()+(importDays(days)+1)*86400000).toISOString()}).date;
+        let cursor=this.day===day && (!this.scope || this.scope===scope)?this.cursor:'';
         for(let attempt=0;attempt<2;attempt++){
-          const items=[];let pageToken;let nextCursor='';
+          const items=[];let pageToken;let nextCursor='';const pages=new Set();
           try {
             do {
               const response=await api.list({calendarId,singleEvents:true,showDeleted:true,maxResults:250,fields,
-                ...(cursor?{syncToken:cursor}:{timeMin:day+'T00:00:00-03:00',timeMax:new Date(now.getTime()+366*86400000).toISOString()}),
+                ...(cursor?{syncToken:cursor}:{timeMin:day+'T00:00:00-03:00',timeMax:endDay+'T00:00:00-03:00'}),
                 ...(pageToken?{pageToken}:{})});
+              if(!response.result || (response.result.items!==undefined && !Array.isArray(response.result.items)))throw Error('Resposta inválida do Google');
               items.push(...(response.result?.items||[]));pageToken=response.result?.nextPageToken;
+              if(pageToken && pages.has(pageToken))throw Error('Paginação repetida do Google');
+              if(pageToken)pages.add(pageToken);
               nextCursor=response.result?.nextSyncToken||'';
             }while(pageToken);
             if(!cursor && api.get){
               const seen=new Set(items.map(e=>e.id));
-              const missing=[...new Set(linked.filter(c=>c.googleCalendarEventId&&(!c.googleCalendarId||c.googleCalendarId===calendarId)&&c.deadlineDate>=day&&!seen.has(c.googleCalendarEventId)).map(c=>c.googleCalendarEventId))];
+              const missing=[...new Set(linked.filter(c=>c.googleCalendarEventId&&(!c.googleCalendarId||c.googleCalendarId===calendarId)&&!seen.has(c.googleCalendarEventId)).map(c=>c.googleCalendarEventId))];
               // A known event may have moved outside the initial date window. Never infer deletion from absence.
               for(let i=0;i<missing.length;i+=3)items.push(...await Promise.all(missing.slice(i,i+3).map(async eventId=>{
                 try{return (await api.get({calendarId,eventId})).result;}
                 catch(error){if([404,410].includes(error.status||error.result?.error?.code))return{id:eventId,status:'unavailable'};throw error;}
               })));
             }
-            return {items,cursor:nextCursor,day,full:!cursor};
+            return {items,cursor:nextCursor,day,scope,full:!cursor};
           } catch(error){if(attempt===0 && (error.status===410 || error.result?.error?.code===410)){cursor='';continue;}throw error;}
         }
       }finally{this.busy=false;}
     }
-    accept(batch){this.cursor=batch.cursor;this.day=batch.day;}
+    accept(batch){this.cursor=batch.cursor;this.day=batch.day;this.scope=batch.scope || '';}
   }
-  root.KanbanCalendar={boundary,source,mergeSource,reconcile,editableDetails,resolveDetails,Reader};
+  root.KanbanCalendar={boundary,source,mergeSource,reconcile,editableDetails,resolveDetails,importDays,readError,Reader};
   if(typeof module!=='undefined')module.exports=root.KanbanCalendar;
 })(typeof window==='undefined'?globalThis:window);

@@ -990,13 +990,18 @@
         const DISCOVERY_DOCS = ['https://www.googleapis.com/discovery/v1/apis/calendar/v3/rest'];
         const SCOPES = 'https://www.googleapis.com/auth/calendar.events.readonly';
         const tokenClientRef = useRef(null);
+        const calendarTokenErrorRef = useRef(null);
+        const calendarAuthPendingRef = useRef(false);
         const calendarReaderRef = useRef(null);
         const calendarBusyRef = useRef(false);
         const calendarFailuresRef = useRef(0);
+        const calendarPausedRef = useRef(false);
         const calendarPullRef = useRef(null);
         const [calendarSyncStatus,setCalendarSyncStatus] = useState('Desconectado');
+        const [calendarLastRead,setCalendarLastRead] = useState(null);
         const calendarId = boardState.googleCalendarId || 'club.pepperhat@gmail.com';
-        const calendarScope = JSON.stringify([user.uid,storageMode,projectId,calendarId]);
+        const calendarDays = KanbanCalendar.importDays(boardState.googleCalendarDays);
+        const calendarScope = JSON.stringify([user.uid,storageMode,projectId,calendarId,calendarDays]);
         const calendarScopeRef = useRef(calendarScope);
         calendarScopeRef.current = calendarScope;
         const resetGoogleCalendarAuth = useCallback(() => {
@@ -1005,6 +1010,7 @@
                 window.google.accounts.oauth2.revoke(token, () => {});
             }
             gapi?.client?.setToken('');
+            tokenClientRef.current=null;
             setGoogleCalendarAuth(null);
             localStorage.removeItem('googleCalendarClientId');
             setGoogleClientId('');
@@ -1061,6 +1067,7 @@
                     scope: SCOPES,
                     include_granted_scopes: false,
                     callback: () => {},
+                    error_callback: error => calendarTokenErrorRef.current?.(new Error(error.type==='popup_closed' ? 'A janela de conexão foi fechada. Tente novamente quando quiser.' : error.type==='popup_failed_to_open' ? 'Permita a abertura da janela de conexão do Google e tente novamente.' : 'Não foi possível abrir a conexão com o Google.')),
                 });
             }
         };
@@ -1079,16 +1086,18 @@
             const clientId = requireGoogleClientId();
             if (!clientId) return;
 
+            if(calendarAuthPendingRef.current)return;
+            calendarAuthPendingRef.current=true;
             try {
                 await initGoogleCalendar();
                 if (!tokenClientRef.current) return;
 
                 return await new Promise((resolve, reject) => {
+                    calendarTokenErrorRef.current=reject;
                     tokenClientRef.current.callback = (resp) => {
-                        if (resp?.error) {
-                            console.error('Token error:', resp);
-                            notify('Erro ao conectar com Google Calendar: ' + (resp.error_description || resp.error), 'error');
-                            reject(resp);
+                        calendarTokenErrorRef.current=null;
+                        if (resp?.error || !resp?.access_token) {
+                            reject(new Error(resp?.error_description || resp?.error || 'Resposta de autorização inválida'));
                             return;
                         }
                         const token = { accessToken: resp.access_token, expiresIn: resp.expires_in };
@@ -1103,7 +1112,11 @@
             } catch (err) {
                 console.error('Erro na autenticação:', err);
                 const details = err?.message || err?.error || err?.error_description || 'Ver console para detalhes';
+                setCalendarSyncStatus('Conexão não concluída. ' + details);
                 notify('Erro ao conectar com Google Calendar: ' + details, 'error');
+            } finally {
+                calendarTokenErrorRef.current=null;
+                calendarAuthPendingRef.current=false;
             }
         };
 
@@ -1115,6 +1128,9 @@
         };
         const importFromGoogleCalendar = async (manual = true) => {
             if (typeof gapi === 'undefined') {if(manual)notify('Google API não carregada.','error');return;}
+            if(typeof navigator!=='undefined' && navigator.onLine===false){setCalendarSyncStatus('Sem conexão. Os cartões foram preservados; a leitura será retomada ao reconectar.');return;}
+            if(!manual && calendarPausedRef.current)return;
+            if(manual)calendarPausedRef.current=false;
             if (!googleCalendarAuth || !gapi.client.getToken()?.access_token) {
                 if(!manual)return;
                 if(!await handleGoogleCalendarAuth())return;
@@ -1123,42 +1139,50 @@
             if(!readyRef.current || queueRef.current.items.length || recoveryDraftsRef.current.length){
                 setCalendarSyncStatus('Aguardando salvar/recuperar as alterações locais');return;
             }
-            const columnId=getDefaultColumnId();if(!columnId){if(manual)notify('Crie uma coluna antes de importar.','error');return;}
+            const columnId=getDefaultColumnId();if(!columnId){setCalendarSyncStatus('Crie uma coluna antes de importar.');if(manual)notify('Crie uma coluna antes de importar.','error');return;}
             calendarBusyRef.current=true;setIsSyncingCalendar(true);
+            setCalendarSyncStatus('Lendo o calendário; nenhuma informação foi gravada ainda.');
             const scope=calendarScope;
             const reader=calendarReaderRef.current || (calendarReaderRef.current=new KanbanCalendar.Reader());
             const baseline=localRef.current.clients.map(c=>({...c}));
             try {
                 await initGoogleCalendar();
-                const batch=await reader.read(gapi.client.calendar.events,calendarId,new Date(),baseline);
+                const batch=await reader.read(gapi.client.calendar.events,calendarId,new Date(),baseline,calendarDays);
                 if(!batch || calendarScopeRef.current!==scope || calendarReaderRef.current!==reader)return;
                 let colors={};
                 if(gapi.client.calendar.colors?.get)try{colors=(await gapi.client.calendar.colors.get()).result?.event||{};}catch{}
                 if(calendarScopeRef.current!==scope || calendarReaderRef.current!==reader)return;
-                const result=KanbanCalendar.reconcile(localRef.current.clients,batch.items,{baseline,calendarId,colors,columnId,uid,ignored:localRef.current.board.googleCalendarIgnored || []});
+                const result=KanbanCalendar.reconcile(localRef.current.clients,batch.items,{baseline,calendarId,colors,columnId,uid,ignored:localRef.current.board.googleCalendarIgnored || [],days:calendarDays});
                 if(result.created || result.updated){
-                    if(!triggerSave({clients:result.cards}))return;
+                    if(!triggerSave({clients:result.cards})){setCalendarSyncStatus('Leitura não aplicada. Resolva as alterações pendentes e tente novamente.');return;}
                 }
                 reader.accept(batch);calendarFailuresRef.current=0;
+                setCalendarLastRead({scope,time:new Date().toISOString()});
                 setCalendarSyncStatus(`Lido às ${new Date().toLocaleTimeString('pt-BR')} · ${result.created} novo(s), ${result.updated} atualizado(s)${result.conflicts ? ', revisar divergências nos cartões' : ''}. Confira o indicador de salvamento do quadro.`);
                 if(manual)notify('Google lido sem alterar a agenda. Confira o salvamento do quadro.','success');
             } catch(error){
                 if(calendarScopeRef.current!==scope || calendarReaderRef.current!==reader)return;
                 calendarFailuresRef.current++;
-                const code=error.status || error.result?.error?.code;
-                setCalendarSyncStatus(code===401 ? 'Sessão Google expirada. Conecte novamente; dados preservados.' : 'Falha ao ler Google. Dados preservados; nova tentativa com espera progressiva.');
-                if(code===401)setGoogleCalendarAuth(null);
+                const failure=KanbanCalendar.readError(error);
+                calendarPausedRef.current=failure.pause;
+                setCalendarSyncStatus(failure.message);
+                if(failure.auth){gapi.client.setToken(null);setGoogleCalendarAuth(null);}
                 if(manual)notify('Não foi possível ler o Google Calendar. Os cartões foram preservados.','error');
             } finally {calendarBusyRef.current=false;setIsSyncingCalendar(false);}
         };
         calendarPullRef.current=importFromGoogleCalendar;
         useEffect(()=>{
+            setCalendarLastRead(null);
+            setCalendarSyncStatus(googleCalendarAuth ? 'Calendário ou período alterado. Aguardando nova leitura.' : 'Desconectado');
+        },[calendarScope]);
+        useEffect(()=>{
             calendarReaderRef.current=new KanbanCalendar.Reader();
             calendarFailuresRef.current=0;
+            calendarPausedRef.current=false;
             if(!googleCalendarAuth)return;
             let stopped=false,last=0;
             const tick=(force=false)=>{
-                if(stopped || document.hidden || navigator.onLine===false || calendarBusyRef.current)return;
+                if(stopped || document.hidden || navigator.onLine===false || calendarBusyRef.current || calendarPausedRef.current)return;
                 const delay=Math.min(900000,120000*2**Math.min(calendarFailuresRef.current,3));
                 if(Date.now()-last < (force && !calendarFailuresRef.current ? 15000 : delay))return;
                 last=Date.now();void calendarPullRef.current(false);
@@ -1168,6 +1192,11 @@
             window.addEventListener('focus',focus);window.addEventListener('online',focus);document.addEventListener('visibilitychange',focus);
             return()=>{stopped=true;clearInterval(timer);calendarReaderRef.current=null;window.removeEventListener('focus',focus);window.removeEventListener('online',focus);document.removeEventListener('visibilitychange',focus);};
         },[googleCalendarAuth,calendarScope]);
+
+        // Resume a read deferred by local writes without resetting its cursor.
+        useEffect(()=>{
+            if(saveStatus==='saved' && googleCalendarAuth && calendarSyncStatus==='Aguardando salvar/recuperar as alterações locais')void calendarPullRef.current(false);
+        },[saveStatus,googleCalendarAuth,calendarSyncStatus]);
 
         useEffect(() => {
             if (!showAddCard) return;
@@ -1379,6 +1408,19 @@
                      <button type="button" aria-pressed={storageMode === 'private'} className={storageMode === 'private' ? 'mode-active' : ''} onClick={() => leaveBoard(()=>onSwitchMode('private'))}>Pessoal</button>
                 </div>
                 </header>
+
+                <details className="bg-white border rounded px-2 py-1 mb-2 text-xs" aria-label="Sincronização com Google Calendar">
+                    <summary>Google Calendar · {isSyncingCalendar ? 'Lendo…' : !googleCalendarAuth ? 'Desconectado' : calendarPausedRef.current ? 'Revisar acesso' : calendarFailuresRef.current ? 'Leitura pendente' : 'Conectado'} · {calendarLastRead?.scope===calendarScope ? `Última leitura: ${new Date(calendarLastRead.time).toLocaleString('pt-BR')}` : 'Sem leitura nesta sessão'}</summary>
+                    <div className="py-2 space-y-2" style={{overflowWrap:'anywhere'}}>
+                        <p>Calendário: {calendarId}</p>
+                        <label className="block">Importar novos eventos de hoje até <select aria-label="Período de importação do Google" value={calendarDays} disabled={isSyncingCalendar} onChange={e=>triggerSave({board:{...localRef.current.board,googleCalendarDays:Number(e.target.value)}})} className="border rounded p-1"><option value={30}>30 dias à frente</option><option value={90}>90 dias à frente</option><option value={366}>366 dias à frente</option></select></label>
+                        <p>Eventos já vinculados continuam sendo conferidos, mesmo fora desse período. Escolha o calendário em Opções.</p>
+                        <p role="status" aria-live="polite">{calendarSyncStatus}</p>
+                        <p>Gravação do quadro: {{loading:'carregando',pending:'alterações pendentes',saving:'salvando',saved:'salvo',offline:'sem conexão confirmada',error:'não salvo'}[saveStatus]}. Ler a agenda não confirma a gravação dos cartões.</p>
+                        <p>Google → Kanban. Atualiza com esta aba aberta e visível; o texto editado aqui não altera a agenda.</p>
+                        <button type="button" disabled={isSyncingCalendar} className="border rounded p-2" onClick={googleCalendarAuth ? ()=>importFromGoogleCalendar() : handleGoogleCalendarAuth}>{googleCalendarAuth ? 'Atualizar do Google' : 'Conectar novamente ao Google'}</button>
+                    </div>
+                </details>
 
                 {(currentView === 'kanban' || currentView === 'archive') && <section className="archive-drop-zone" aria-label="Área para arquivar cartões" data-drop-active={archiveDropActive}
                     onDragOver={e=>{if(draggedItem){e.preventDefault();e.dataTransfer.dropEffect='move';setArchiveDropActive(true);}}}
